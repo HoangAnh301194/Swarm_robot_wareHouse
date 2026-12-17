@@ -8,6 +8,8 @@ from launch.substitutions import PathJoinSubstitution, LaunchConfiguration
 def generate_launch_description():
 
     use_sim_time = LaunchConfiguration('use_sim_time')
+    gui = LaunchConfiguration('gui')
+    visualize_lidar = LaunchConfiguration('visualize_lidar')
     # Find package
     pkg_share = FindPackageShare('mobile2_bot_description')
 
@@ -20,8 +22,7 @@ def generate_launch_description():
         PythonLaunchDescriptionSource(gazebo_launch),
         launch_arguments={
             'use_sim_time': use_sim_time,
-            # 'gui': 'false',
-            # 'headless': 'true'
+            'gui': gui,
         }.items()
     )
 
@@ -34,7 +35,8 @@ def generate_launch_description():
             'x': '0.0',
             'y': '0.0',
             'z': '0.01',
-            'use_sim_time': use_sim_time
+            'use_sim_time': use_sim_time,
+            'visualize_lidar': visualize_lidar
         }.items()
     )
 
@@ -47,7 +49,8 @@ def generate_launch_description():
             'x': '1.5',
             'y': '1.0',
             'z': '0.01',
-            'use_sim_time': use_sim_time
+            'use_sim_time': use_sim_time,
+            'visualize_lidar': visualize_lidar
         }.items()
     )
 
@@ -63,7 +66,17 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_sim_time',
             default_value='true',
-            description= 'Use simulation (Gazebo) clock if true'
+            description='Use simulation (Gazebo) clock if true'
+        ),
+        DeclareLaunchArgument(
+            'gui',
+            default_value='true',
+            description='Set to "false" to run Gazebo headless (gzserver only)'
+        ),
+        DeclareLaunchArgument(
+            'visualize_lidar',
+            default_value='true',
+            description='Visualize LiDAR rays in Gazebo'
         ),
         info_msg,
         gazebo,

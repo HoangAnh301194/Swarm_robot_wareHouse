@@ -2,6 +2,7 @@
 <robot name="mobile2_bot"
   xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:arg name="prefix" default=""/>
+  <xacro:arg name="visualize_lidar" default="true"/>
 
   <xacro:macro name="mobile2_bot" params="prefix">
 
@@ -21,7 +22,7 @@
         <geometry>
           <mesh filename="package://mobile2_bot_description/meshes/base_link.stl" scale="0.001 0.001 0.001"/>
         </geometry>
-        <material name="silver"/>
+        <material name="mobile2_bot_silver"/>
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="0 0 0"/>

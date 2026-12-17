@@ -18,6 +18,7 @@ def generate_launch_description():
     y = LaunchConfiguration('y')
     z = LaunchConfiguration('z')
     yaw = LaunchConfiguration('yaw')
+    visualize_lidar = LaunchConfiguration('visualize_lidar')
 
     # Process the urdf with prefix
     robot_description_cmd = Command([
@@ -26,7 +27,10 @@ def generate_launch_description():
         urdf_file,
         ' ',
         'prefix:=',
-        prefix
+        prefix,
+        ' ',
+        'visualize_lidar:=',
+        visualize_lidar
     ])
 
 
@@ -40,7 +44,7 @@ def generate_launch_description():
         namespace=namespace,
         output='screen',
         parameters=[
-            {'use_sim_time': LaunchConfiguration('use_sim_time')},
+            {'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)},
             robot_description,
             {'publish_frequency': 50.0}
             # {"frame_prefix": [prefix, "/"]}
@@ -81,6 +85,8 @@ def generate_launch_description():
         DeclareLaunchArgument('y', default_value='0.0', description='Spawn position Y'),
         DeclareLaunchArgument('z', default_value='0.01', description='Spawn position Z'),
         DeclareLaunchArgument('yaw', default_value='0.0', description='Spawn yaw angle'),
+        DeclareLaunchArgument('use_sim_time', default_value='true', description='Use simulation (Gazebo) clock if true'),
+        DeclareLaunchArgument('visualize_lidar', default_value='true', description='Visualize LiDAR rays in Gazebo'),
 
         dbg_info,
         robot_state_publisher,

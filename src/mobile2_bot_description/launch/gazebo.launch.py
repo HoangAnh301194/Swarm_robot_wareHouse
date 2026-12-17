@@ -1,31 +1,31 @@
+import os
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction, LogInfo
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution, FindExecutable
-from launch_ros.actions import Node
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
-from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
-    # Package share (as a substitution, safe to use in PathJoinSubstitution)
+    # Package share directory (portable across users/workspaces)
+    pkg_share_dir = get_package_share_directory('mobile2_bot_description')
+    model_parent_dir = os.path.dirname(pkg_share_dir)
+    existing_model_path = os.environ.get('GAZEBO_MODEL_PATH', '')
+    model_path_entries = [p for p in existing_model_path.split(':') if p]
+    if model_parent_dir not in model_path_entries:
+        model_path_entries.insert(0, model_parent_dir)
+    gazebo_model_path = ':'.join(model_path_entries)
+
+    set_gazebo_model_path = SetEnvironmentVariable(
+        name='GAZEBO_MODEL_PATH',
+        value=gazebo_model_path
+    )
+
     pkg_share = FindPackageShare('mobile2_bot_description')
-
-    # URDF (xacro) and World paths
-    # urdf_file = PathJoinSubstitution([pkg_share, 'urdf', 'mobile2_bot_macro.urdf.xacro'])
     world_file = PathJoinSubstitution([pkg_share, 'worlds', 'room.sdf'])
-
-    # Show resolved paths in the launch log (helps debugging)
-    # dbg_urdf  = LogInfo(msg=['[DEBUG] URDF xacro: ', urdf_file])
     dbg_world = LogInfo(msg=['[DEBUG] World SDF: ', world_file])
-
-    # Build the xacro command **with a proper space** between the executable and the file
-    # robot_description_cmd = Command([FindExecutable(name='xacro'), ' ', urdf_file])
-
-    # Ensure the parameter is treated as a plain string (avoids YAML parsing errors)
-    # robot_description = {
-    #     'robot_description': ParameterValue(robot_description_cmd, value_type=str)
-    # }
+    dbg_model_path = LogInfo(msg=['[DEBUG] GAZEBO_MODEL_PATH: ', gazebo_model_path])
 
     # Gazebo (gzserver + gzclient)
     gazebo = IncludeLaunchDescription(
@@ -35,40 +35,11 @@ def generate_launch_description():
         launch_arguments={
             'world': world_file,
             'verbose': 'true',
-            'use_sim_time': 'true',
+            'use_sim_time': LaunchConfiguration('use_sim_time'),
             'server_required': 'true',
-            # 'gui': 'true',      # uncomment to force GUI on/off
-            # 'server': 'true',   # uncomment to force server on/off
+            'gui': LaunchConfiguration('gui'),
         }.items()
     )
-
-    # # Robot State Publisher
-    # robot_state_publisher = Node(
-    #     package='robot_state_publisher',
-    #     executable='robot_state_publisher',
-    #     output='screen',
-    #     parameters=[
-    #         {'use_sim_time': LaunchConfiguration('use_sim_time')},
-    #         robot_description
-    #     ]
-    # )
-
-    # # Spawn robot a bit later so Gazebo is fully up
-    # spawn_robot = TimerAction(
-    #     period=5.0,
-    #     actions=[
-    #         Node(
-    #             package='gazebo_ros',
-    #             executable='spawn_entity.py',
-    #             arguments=[
-    #                 '-entity', 'mobile2_bot',
-    #                 '-topic', 'robot_description',
-    #                 '-package_to_model'
-    #             ],
-    #             output='screen'
-    #         )
-    #     ]
-    # )
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -76,9 +47,13 @@ def generate_launch_description():
             default_value='true',
             description='Use simulation (Gazebo) clock if true'
         ),
-        # dbg_urdf,
+        DeclareLaunchArgument(
+            'gui',
+            default_value='true',
+            description='Set to "false" to run Gazebo headless (gzserver only)'
+        ),
+        set_gazebo_model_path,
         dbg_world,
+        dbg_model_path,
         gazebo,
-        # robot_state_publisher,
-        # spawn_robot
     ])

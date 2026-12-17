@@ -2,8 +2,9 @@
 <robot name="mobile2_bot"
   xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:arg name="prefix" default=""/>
+  <xacro:arg name="visualize_lidar" default="true"/>
 
-  <xacro:property name="body_color" value="Gazebo/Silver" />
+  <xacro:property name="body_color" value="Gazebo/Grey" />
 
 
   <!--   DIFF DRIVE (NAMESPACED)    -->
@@ -73,7 +74,7 @@
     <sensor type="ray" name="${prefix}lidar_sensor">
       <always_on>true</always_on>
       <update_rate>5.0</update_rate>
-      <visualize>true</visualize>
+      <visualize>$(arg visualize_lidar)</visualize>
 
       <ray>
         <scan>
