@@ -20,4 +20,5 @@
 | P13 | AMCL và Nav2 | PASS | 1 `/map_server` chung + 2 stack AMCL/Nav2 active, đạt goal `SUCCEEDED` |
 | P14 | Coverage Grid Server | PASS | Chỉ sơn sàn (`static_map == 0`), `use_sim_time=True`, QoS `TRANSIENT_LOCAL` |
 | P15 | Coverage Dispatcher | PASS | Pure async `ActionClient`, readiness checks, patch blacklisting, tự kết thúc |
-| P16 | Autonomous Multi-AMR Coverage | PASS (96.20%) | `coverage_demo.launch.py` chạy tự động từ 0% tới `MISSION FINISHED` ở **96.20%** (`32,053 / 33,319` ô) |
+| P16 | Autonomous Multi-AMR Coverage (2 robot) | PASS (96.20%) | `coverage_demo.launch.py` chạy tự động từ 0% tới `MISSION FINISHED` ở **96.20%** (`32,053 / 33,319` ô) |
+| P17 | Mở rộng 4-Robot Swarm (`swarm_4_demo.launch.py`) | SMOKE PASS | Đã kiểm chứng spawn 4 robot, `/robot1..4` AMCL + Nav2 active, điều phối goal và cả 4 robot di chuyển (`1.45% -> 8.69%` trong 65s); nghiệm thu full coverage để người dùng tự chạy |

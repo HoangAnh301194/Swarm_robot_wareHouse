@@ -17,6 +17,9 @@ class CoverageGridServer(Node):
         if not self.get_parameter('use_sim_time').value:
             self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
 
+        self.declare_parameter('robots', ['robot1', 'robot2'])
+        self.robots = list(self.get_parameter('robots').value)
+
         map_qos = QoSProfile(
             depth=1,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -24,8 +27,16 @@ class CoverageGridServer(Node):
         )
 
         self.create_subscription(OccupancyGrid, '/map', self.map_callback, map_qos)
-        self.create_subscription(PoseWithCovarianceStamped, '/robot1/amcl_pose', self.robot1_cb, map_qos)
-        self.create_subscription(PoseWithCovarianceStamped, '/robot2/amcl_pose', self.robot2_cb, map_qos)
+
+        self.poses = {r: None for r in self.robots}
+        self.prev_poses = {r: None for r in self.robots}
+        for r in self.robots:
+            self.create_subscription(
+                PoseWithCovarianceStamped,
+                f'/{r}/amcl_pose',
+                lambda msg, name=r: self._pose_cb(name, msg),
+                map_qos,
+            )
 
         self.pub = self.create_publisher(OccupancyGrid, '/coverage_grid', map_qos)
 
@@ -37,13 +48,10 @@ class CoverageGridServer(Node):
         self.origin_x = 0.0
         self.origin_y = 0.0
 
-        self.r1_pose = None
-        self.r2_pose = None
-        self.prev_r1_pose = None
-        self.prev_r2_pose = None
-
         self.create_timer(0.5, self.timer_callback)
-        self.get_logger().info('Coverage Grid Server Started (use_sim_time=True). Waiting for /map...')
+        self.get_logger().info(
+            f'Coverage Grid Server Started for robots={self.robots} (use_sim_time=True). Waiting for /map...'
+        )
 
     def map_callback(self, msg):
         if self.coverage_data is None:
@@ -61,23 +69,18 @@ class CoverageGridServer(Node):
                 f'Map Received! Size: {self.width}x{self.height}, free floor cells: {floor_count}'
             )
 
-    def robot1_cb(self, msg):
-        self.r1_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y)
-
-    def robot2_cb(self, msg):
-        self.r2_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+    def _pose_cb(self, robot_name, msg):
+        self.poses[robot_name] = (msg.pose.pose.position.x, msg.pose.pose.position.y)
 
     def timer_callback(self):
         if self.coverage_data is None:
             return
 
-        if self.r1_pose:
-            self.paint_segment(self.prev_r1_pose, self.r1_pose)
-            self.prev_r1_pose = self.r1_pose
-
-        if self.r2_pose:
-            self.paint_segment(self.prev_r2_pose, self.r2_pose)
-            self.prev_r2_pose = self.r2_pose
+        for r in self.robots:
+            pose = self.poses[r]
+            if pose is not None:
+                self.paint_segment(self.prev_poses[r], pose)
+                self.prev_poses[r] = pose
 
         self.publish_grid()
 

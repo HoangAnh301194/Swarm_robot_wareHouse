@@ -11,9 +11,17 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
-from lifecycle_msgs.srv import GetState
+from lifecycle_msgs.msg import Transition
+from lifecycle_msgs.srv import ChangeState, GetState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
+
+DEFAULT_INITIAL_POSES = {
+    'robot1': (0.0, 0.0),
+    'robot2': (1.5, 1.0),
+    'robot3': (4.5, 1.5),
+    'robot4': (4.5, 7.0),
+}
 
 
 class RobotNavHandle:
@@ -89,6 +97,9 @@ class MultiRobotDispatcher(Node):
         if not self.get_parameter('use_sim_time').value:
             self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
 
+        self.declare_parameter('robots', ['robot1', 'robot2'])
+        self.robots = list(self.get_parameter('robots').value)
+
         self.sub_cb_group = ReentrantCallbackGroup()
         self.ctrl_cb_group = MutuallyExclusiveCallbackGroup()
 
@@ -104,25 +115,26 @@ class MultiRobotDispatcher(Node):
         self.create_subscription(
             OccupancyGrid, '/map', self.static_map_cb, map_qos, callback_group=self.sub_cb_group
         )
-        self.create_subscription(
-            PoseWithCovarianceStamped, '/robot1/amcl_pose', self.r1_pose_cb, map_qos, callback_group=self.sub_cb_group
-        )
-        self.create_subscription(
-            PoseWithCovarianceStamped, '/robot2/amcl_pose', self.r2_pose_cb, map_qos, callback_group=self.sub_cb_group
-        )
 
-        self.r1_init_pub = self.create_publisher(PoseWithCovarianceStamped, '/robot1/initialpose', 10)
-        self.r2_init_pub = self.create_publisher(PoseWithCovarianceStamped, '/robot2/initialpose', 10)
-
-        self.r1 = RobotNavHandle(self, 'R1', 'robot1', self.sub_cb_group)
-        self.r2 = RobotNavHandle(self, 'R2', 'robot2', self.sub_cb_group)
+        self.handles = {}
+        self.poses = {}
+        self.init_pubs = {}
+        for i, r in enumerate(self.robots):
+            short_name = f'R{i + 1}'
+            self.handles[r] = RobotNavHandle(self, short_name, r, self.sub_cb_group)
+            self.poses[r] = None
+            self.init_pubs[r] = self.create_publisher(PoseWithCovarianceStamped, f'/{r}/initialpose', 10)
+            self.create_subscription(
+                PoseWithCovarianceStamped,
+                f'/{r}/amcl_pose',
+                lambda msg, name=r: self._pose_cb(name, msg),
+                map_qos,
+                callback_group=self.sub_cb_group,
+            )
 
         self.coverage_data = None
         self.static_map_data = None
         self.map_info = None
-
-        self.r1_pose = None
-        self.r2_pose = None
 
         self.lock = threading.RLock()
         self.reserved_indices = set()
@@ -136,10 +148,15 @@ class MultiRobotDispatcher(Node):
         threading.Thread(target=self._wait_for_nav2, daemon=True).start()
 
         self.timer = self.create_timer(0.5, self.control_loop, callback_group=self.ctrl_cb_group)
-        self.get_logger().info('Intelligent Dispatcher Started (async ActionClient, use_sim_time=True).')
+        self.get_logger().info(
+            f'Swarm Dispatcher Started for robots={self.robots} (async ActionClient, use_sim_time=True).'
+        )
 
     def _wait_for_lifecycle_active(self, service_name):
         client = self.create_client(GetState, service_name, callback_group=self.sub_cb_group)
+        node_base = service_name.rsplit('/', 1)[0]
+        change_client = self.create_client(ChangeState, f'{node_base}/change_state', callback_group=self.sub_cb_group)
+        inactive_since = None
         try:
             while rclpy.ok():
                 if not client.wait_for_service(timeout_sec=1.0):
@@ -155,30 +172,40 @@ class MultiRobotDispatcher(Node):
                     if state == 'active':
                         self.get_logger().info(f'{service_name} is active')
                         return
+                    if state == 'inactive':
+                        if inactive_since is None:
+                            inactive_since = time.time()
+                        elif time.time() - inactive_since > 8.0 and change_client.wait_for_service(timeout_sec=0.5):
+                            self.get_logger().warn(f'{node_base} stuck inactive >8s, requesting ACTIVATE...')
+                            creq = ChangeState.Request()
+                            creq.transition.id = Transition.TRANSITION_ACTIVATE
+                            cfut = change_client.call_async(creq)
+                            c_deadline = time.time() + 2.0
+                            while rclpy.ok() and not cfut.done() and time.time() < c_deadline:
+                                time.sleep(0.05)
+                            inactive_since = time.time()
+                    else:
+                        inactive_since = None
                     self.get_logger().info(
                         f'{service_name} state={state}, waiting for active...',
                         throttle_duration_sec=5.0,
                     )
                 time.sleep(0.5)
         finally:
+            self.destroy_client(change_client)
             self.destroy_client(client)
 
     def _wait_for_nav2(self):
-        self.get_logger().info('Waiting for robot1 and robot2 AMCL, Nav2, and action servers...')
-        for srv in (
-            '/map_server/get_state',
-            '/robot1/amcl/get_state',
-            '/robot1/bt_navigator/get_state',
-            '/robot2/amcl/get_state',
-            '/robot2/bt_navigator/get_state',
-        ):
+        self.get_logger().info(f'Waiting for {len(self.robots)} robots AMCL, Nav2, and action servers...')
+        services = ['/map_server/get_state']
+        for r in self.robots:
+            services.append(f'/{r}/amcl/get_state')
+            services.append(f'/{r}/bt_navigator/get_state')
+        for srv in services:
             self._wait_for_lifecycle_active(srv)
 
         while rclpy.ok():
-            if (
-                self.r1.client.wait_for_server(timeout_sec=1.0)
-                and self.r2.client.wait_for_server(timeout_sec=1.0)
-            ):
+            if all(h.client.wait_for_server(timeout_sec=1.0) for h in self.handles.values()):
                 break
             self.get_logger().info('Waiting for navigate_to_pose action servers...', throttle_duration_sec=5.0)
 
@@ -189,16 +216,17 @@ class MultiRobotDispatcher(Node):
                     and self.coverage_data is not None
                     and self.map_info is not None
                 )
-            if ready and self.r1_pose is not None and self.r2_pose is not None:
+            if ready and all(self.poses[r] is not None for r in self.robots):
                 break
-            if ready and self.r1_pose is None:
-                self.publish_initial_pose(self.r1_init_pub, 0.0, 0.0)
-            if ready and self.r2_pose is None:
-                self.publish_initial_pose(self.r2_init_pub, 1.5, 1.0)
+            if ready:
+                for r in self.robots:
+                    if self.poses[r] is None and r in DEFAULT_INITIAL_POSES:
+                        ix, iy = DEFAULT_INITIAL_POSES[r]
+                        self.publish_initial_pose(self.init_pubs[r], ix, iy)
             time.sleep(0.5)
 
         self.nav_initialized = True
-        self.get_logger().info('Nav2, AMCL poses, and Coverage Grid Ready! Starting autonomous coverage.')
+        self.get_logger().info('All robots Nav2, AMCL poses, and Coverage Grid Ready! Starting swarm coverage.')
 
     def publish_initial_pose(self, publisher, x, y):
         msg = PoseWithCovarianceStamped()
@@ -222,11 +250,8 @@ class MultiRobotDispatcher(Node):
             if self.map_info is None:
                 self.map_info = msg.info
 
-    def r1_pose_cb(self, msg):
-        self.r1_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y)
-
-    def r2_pose_cb(self, msg):
-        self.r2_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+    def _pose_cb(self, robot_name, msg):
+        self.poses[robot_name] = (msg.pose.pose.position.x, msg.pose.pose.position.y)
 
     def pose_to_index(self, x, y):
         if self.map_info is None:
@@ -241,16 +266,23 @@ class MultiRobotDispatcher(Node):
             return gy * w + gx
         return None
 
-    def _is_far_from_other_goal(self, idx, other_idx, min_sep_m=0.6):
-        if other_idx is None or self.map_info is None:
+    def _is_far_from_other_goals(self, idx, other_indices, min_sep_m=0.65):
+        if not other_indices or self.map_info is None:
             return True
         w = self.map_info.width
         res = self.map_info.resolution
         cx, cy = idx % w, idx // w
-        ox, oy = other_idx % w, other_idx // w
-        return ((cx - ox) ** 2 + (cy - oy) ** 2) * (res ** 2) >= (min_sep_m ** 2)
+        min_sq = min_sep_m ** 2
+        res_sq = res ** 2
+        for o_idx in other_indices:
+            if o_idx is None:
+                continue
+            ox, oy = o_idx % w, o_idx // w
+            if ((cx - ox) ** 2 + (cy - oy) ** 2) * res_sq < min_sq:
+                return False
+        return True
 
-    def get_nearest_unvisited_goal(self, robot_pose_xy, other_goal_idx=None):
+    def get_nearest_unvisited_goal(self, robot_pose_xy, other_indices=None):
         with self.lock:
             if self.coverage_data is None or self.static_map_data is None or self.map_info is None:
                 return None, None
@@ -259,11 +291,11 @@ class MultiRobotDispatcher(Node):
             res = self.map_info.resolution
 
         if robot_pose_xy is None:
-            return self.get_nearest_fallback(None, other_goal_idx)
+            return self.get_nearest_fallback(None, other_indices)
 
         start_idx = self.pose_to_index(robot_pose_xy[0], robot_pose_xy[1])
         if start_idx is None:
-            return self.get_nearest_fallback(robot_pose_xy, other_goal_idx)
+            return self.get_nearest_fallback(robot_pose_xy, other_indices)
 
         start_cx = start_idx % width
         start_cy = start_idx // width
@@ -293,7 +325,7 @@ class MultiRobotDispatcher(Node):
                     and curr_idx not in self.blacklisted
                     and self.is_safe_goal(curr_idx)
                 ):
-                    if self._is_far_from_other_goal(curr_idx, other_goal_idx):
+                    if self._is_far_from_other_goals(curr_idx, other_indices):
                         if dist_sq >= min_dist_sq:
                             self.reserved_indices.add(curr_idx)
                             return self.index_to_pose(curr_idx), curr_idx
@@ -317,9 +349,9 @@ class MultiRobotDispatcher(Node):
                 self.reserved_indices.add(fallback_close_idx)
                 return self.index_to_pose(fallback_close_idx), fallback_close_idx
 
-        return self.get_nearest_fallback(robot_pose_xy, other_goal_idx)
+        return self.get_nearest_fallback(robot_pose_xy, other_indices)
 
-    def get_nearest_fallback(self, robot_pose_xy, other_goal_idx=None):
+    def get_nearest_fallback(self, robot_pose_xy, other_indices=None):
         with self.lock:
             if self.coverage_data is None or self.static_map_data is None or self.map_info is None:
                 return None, None
@@ -341,7 +373,7 @@ class MultiRobotDispatcher(Node):
                     and idx not in self.blacklisted
                     and self.is_safe_goal(idx)
                 ):
-                    if not self._is_far_from_other_goal(idx, other_goal_idx, min_sep_m=0.35):
+                    if not self._is_far_from_other_goals(idx, other_indices, min_sep_m=0.35):
                         continue
                     if rx is None:
                         self.reserved_indices.add(idx)
@@ -357,7 +389,7 @@ class MultiRobotDispatcher(Node):
                 return self.index_to_pose(best_idx), best_idx
         return None, None
 
-    def is_safe_goal(self, idx, buffer_radius_cells=4):
+    def is_safe_goal(self, idx, buffer_radius_cells=3):
         with self.lock:
             if self.static_map_data is None or self.map_info is None:
                 return False
@@ -402,7 +434,7 @@ class MultiRobotDispatcher(Node):
         with self.lock:
             self.reserved_indices.discard(idx)
 
-    def _blacklist_patch(self, idx, radius_cells=4):
+    def _blacklist_patch(self, idx, radius_cells=3):
         if idx is None or self.map_info is None:
             return
         w = self.map_info.width
@@ -421,7 +453,7 @@ class MultiRobotDispatcher(Node):
         with self.lock:
             self.fail_counts[idx] = self.fail_counts.get(idx, 0) + 1
             if self.fail_counts[idx] >= 2:
-                self._blacklist_patch(idx, radius_cells=4)
+                self._blacklist_patch(idx, radius_cells=3)
 
     def get_coverage_stats(self):
         with self.lock:
@@ -441,15 +473,16 @@ class MultiRobotDispatcher(Node):
         if self.mission_done:
             return
         self.mission_done = True
-        self.r1.cancel()
-        self.r2.cancel()
+        for h in self.handles.values():
+            h.cancel()
         covered, total, ratio = self.get_coverage_stats()
         self.get_logger().info(
             f'{status_msg} | Final Coverage: {ratio * 100.0:.2f}% ({covered}/{total} cells)'
         )
         self.timer.cancel()
 
-    def _process_robot(self, handle, pose, other_handle):
+    def _process_robot(self, robot_name):
+        handle = self.handles[robot_name]
         if handle.busy:
             if time.time() - handle.goal_sent_wall > 25.0:
                 self.get_logger().warn(f'{handle.name} goal timed out (>25s), canceling and blacklisting patch.')
@@ -457,7 +490,7 @@ class MultiRobotDispatcher(Node):
                 if handle.current_idx is not None:
                     self.release_reservation(handle.current_idx)
                     with self.lock:
-                        self._blacklist_patch(handle.current_idx, radius_cells=4)
+                        self._blacklist_patch(handle.current_idx, radius_cells=3)
                     handle.current_idx = None
                 handle.busy = False
             else:
@@ -469,7 +502,10 @@ class MultiRobotDispatcher(Node):
                 self.record_failure(handle.current_idx)
             handle.current_idx = None
 
-        goal, idx = self.get_nearest_unvisited_goal(pose, other_handle.current_idx)
+        other_indices = [
+            h.current_idx for r, h in self.handles.items() if r != robot_name and h.current_idx is not None
+        ]
+        goal, idx = self.get_nearest_unvisited_goal(self.poses[robot_name], other_indices)
         if goal is not None:
             self.get_logger().info(
                 f'{handle.name} -> Goal ({goal.pose.position.x:.2f}, {goal.pose.position.y:.2f})'
@@ -494,10 +530,8 @@ class MultiRobotDispatcher(Node):
             self._finish_mission('MISSION COMPLETE (>= 98% coverage achieved)')
             return
 
-        r1_no_goal = self._process_robot(self.r1, self.r1_pose, self.r2)
-        r2_no_goal = self._process_robot(self.r2, self.r2_pose, self.r1)
-
-        if r1_no_goal and r2_no_goal and not self.r1.busy and not self.r2.busy:
+        no_goals = [self._process_robot(r) for r in self.robots]
+        if all(no_goals) and all(not h.busy for h in self.handles.values()):
             self._finish_mission('MISSION FINISHED (no further feasible coverage goals remain)')
 
 

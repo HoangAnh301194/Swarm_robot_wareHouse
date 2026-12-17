@@ -19,13 +19,22 @@ source install/setup.bash
 
 > **Lưu ý quan trọng:** Luôn đặt `ROS_LOCALHOST_ONLY=1` (hoặc `ROS_DOMAIN_ID` riêng) khi demo để tránh nhận nhầm gói `/tf` hoặc `/clock` từ hệ thống ROS 2 khác trên mạng LAN.
 
-### Chế độ Demo đầy đủ (Gazebo GUI + RViz2 + LiDAR rays):
+### Chế độ Demo 2 Robot Baseline (Gazebo GUI + RViz2 + LiDAR rays):
 ```bash
 export ROS_LOCALHOST_ONLY=1
 source /opt/ros/humble/setup.bash
 source ~/swarm_ws/install/setup.bash
 ros2 launch mobile2_bot_description coverage_demo.launch.py
 ```
+
+### Chế độ 4-Robot Swarm (Mở rộng 4 AMR phối hợp trên bản đồ chung):
+```bash
+export ROS_LOCALHOST_ONLY=1
+source /opt/ros/humble/setup.bash
+source ~/swarm_ws/install/setup.bash
+ros2 launch mobile2_bot_description swarm_4_demo.launch.py
+```
+*(Hoặc truyền tham số `num_robots:=4` cho `coverage_demo.launch.py`, ví dụ thêm `gui:=false rviz:=false visualize_lidar:=false` để chạy headless nhẹ hơn).*
 
 ### Chế độ Headless / Benchmark nhẹ (không GUI, tắt hiển thị tia LiDAR):
 ```bash
@@ -45,10 +54,11 @@ pkill -x gzserver gzclient
 1. **Gazebo World:** `ros2 launch mobile2_bot_description gazebo.launch.py`
 2. **Spawn 1 robot:** `ros2 launch mobile2_bot_description spawn_one.launch.py`
 3. **Spawn 2 robot:** `ros2 launch mobile2_bot_description two_robots.launch.py`
-4. **Map Server + AMCL + Nav2:** `ros2 launch mobile2_bot_description multi_robot_navigation.launch.py`
-5. **Coverage Grid Server:** `ros2 run mobile2_bot_coverage coverage_grid_server`
-6. **Coverage Dispatcher:** `ros2 run mobile2_bot_coverage coverage_dispatcher`
-7. **RViz2:** `rviz2 -d $(ros2 pkg prefix --share mobile2_bot_description)/config/multi2_robot.rviz`
+4. **Spawn N robot (ví dụ 4 robot):** `ros2 launch mobile2_bot_description swarm_robots.launch.py num_robots:=4`
+5. **Map Server + AMCL + Nav2 (N robot):** `ros2 launch mobile2_bot_description multi_robot_navigation.launch.py num_robots:=4`
+6. **Coverage Grid Server:** `ros2 run mobile2_bot_coverage coverage_grid_server --ros-args -p robots:="['robot1','robot2','robot3','robot4']"`
+7. **Coverage Dispatcher:** `ros2 run mobile2_bot_coverage coverage_dispatcher --ros-args -p robots:="['robot1','robot2','robot3','robot4']"`
+8. **RViz2 (2 hoặc 4 robot):** `rviz2 -d $(ros2 pkg prefix --share mobile2_bot_description)/config/multi4_robot.rviz` (hoặc `multi2_robot.rviz`)
 
 ## 5. Tái tạo bản đồ tĩnh từ `room.sdf`
 
