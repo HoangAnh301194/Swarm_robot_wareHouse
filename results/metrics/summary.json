@@ -1,0 +1,22 @@
+{
+  "mission_status": "MISSION FINISHED (no further feasible coverage goals remain)",
+  "active_robots": 2,
+  "final_coverage_pct": 96.20,
+  "covered_cells": 32053,
+  "total_floor_cells": 33319,
+  "unvisited_cells": 1266,
+  "unvisited_safe_buf4_cells": 2,
+  "unvisited_near_wall_cells": 1264,
+  "wall_completion_time_s": 1085,
+  "physics_benchmark": {
+    "200Hz": {"rtf": 0.187, "scan_wall_hz": 1.00, "gz_cpu_pct": 12.2, "gz_ram_mb": 366.7},
+    "500Hz": {"rtf": 0.487, "scan_wall_hz": 2.50, "gz_cpu_pct": 16.6, "gz_ram_mb": 366.2},
+    "1000Hz": {"rtf": 0.987, "scan_wall_hz": 5.00, "gz_cpu_pct": 19.8, "gz_ram_mb": 372.1},
+    "1000Hz_no_lidar_viz": {"rtf": 0.985, "gz_cpu_pct": 20.8, "gz_ram_mb": 372.3}
+  },
+  "full_stack_resources": {
+    "cpu_pct_range": [96.2, 105.3],
+    "ram_mb_range": [911.4, 934.7],
+    "live_rtf_range": [0.491, 0.942]
+  }
+}

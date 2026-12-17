@@ -1,30 +1,35 @@
+import math
 import rclpy
 from rclpy.node import Node
-import numpy as np
-from nav_msgs.msg import OccupancyGrid, Odometry
-from geometry_msgs.msg import PoseWithCovarianceStamped
-import tf_transformations as tf
+from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+from nav_msgs.msg import OccupancyGrid
+from geometry_msgs.msg import PoseWithCovarianceStamped
+
 
 class CoverageGridServer(Node):
 
     def __init__(self):
         super().__init__('coverage_grid_server')
 
+        if not self.has_parameter('use_sim_time'):
+            self.declare_parameter('use_sim_time', True)
+        if not self.get_parameter('use_sim_time').value:
+            self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
+
         map_qos = QoSProfile(
-            depth = 1,
-            durability = DurabilityPolicy.TRANSIENT_LOCAL,
-            reliability = ReliabilityPolicy.RELIABLE
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
         )
 
-    
         self.create_subscription(OccupancyGrid, '/map', self.map_callback, map_qos)
-        
-        self.create_subscription(PoseWithCovarianceStamped, "/robot1/amcl_pose", self.robot1_cb, 10)
-        self.create_subscription(PoseWithCovarianceStamped, "/robot2/amcl_pose", self.robot2_cb, 10)
+        self.create_subscription(PoseWithCovarianceStamped, '/robot1/amcl_pose', self.robot1_cb, map_qos)
+        self.create_subscription(PoseWithCovarianceStamped, '/robot2/amcl_pose', self.robot2_cb, map_qos)
 
-        self.pub = self.create_publisher(OccupancyGrid, '/coverage_grid' , map_qos)
+        self.pub = self.create_publisher(OccupancyGrid, '/coverage_grid', map_qos)
 
+        self.static_map_data = None
         self.coverage_data = None
         self.width = 0
         self.height = 0
@@ -34,13 +39,13 @@ class CoverageGridServer(Node):
 
         self.r1_pose = None
         self.r2_pose = None
+        self.prev_r1_pose = None
+        self.prev_r2_pose = None
 
         self.create_timer(0.5, self.timer_callback)
-
-        self.get_logger().info("Simple Coverage Node Started. Waiting for /map...")
+        self.get_logger().info('Coverage Grid Server Started (use_sim_time=True). Waiting for /map...')
 
     def map_callback(self, msg):
-
         if self.coverage_data is None:
             self.width = msg.info.width
             self.height = msg.info.height
@@ -48,61 +53,65 @@ class CoverageGridServer(Node):
             self.origin_x = msg.info.origin.position.x
             self.origin_y = msg.info.origin.position.y
 
-            self.coverage_data = [0] * (self.width * self.height)
-
-            self.get_logger().info(f"Map Recieved! Size: {self.width}x{self.height}")
-
+            self.static_map_data = list(msg.data)
+            # 0 = unvisited free cell, 100 = covered free cell, -1 = non-floor (wall/unknown)
+            self.coverage_data = [0 if v == 0 else -1 for v in self.static_map_data]
+            floor_count = sum(1 for v in self.static_map_data if v == 0)
+            self.get_logger().info(
+                f'Map Received! Size: {self.width}x{self.height}, free floor cells: {floor_count}'
+            )
 
     def robot1_cb(self, msg):
-
         self.r1_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y)
 
-
     def robot2_cb(self, msg):
-
         self.r2_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y)
 
     def timer_callback(self):
         if self.coverage_data is None:
             return
-        
-        # Paint r1
-        if self.r1_pose:
-            self.paint_spot(self.r1_pose[0], self.r1_pose[1])
 
-        # Paint r2
+        if self.r1_pose:
+            self.paint_segment(self.prev_r1_pose, self.r1_pose)
+            self.prev_r1_pose = self.r1_pose
+
         if self.r2_pose:
-            self.paint_spot(self.r2_pose[0], self.r2_pose[1])
-        
+            self.paint_segment(self.prev_r2_pose, self.r2_pose)
+            self.prev_r2_pose = self.r2_pose
+
         self.publish_grid()
 
+    def paint_segment(self, p0, p1):
+        if p0 is None:
+            self.paint_spot(p1[0], p1[1])
+            return
+        dx = p1[0] - p0[0]
+        dy = p1[1] - p0[1]
+        dist = math.hypot(dx, dy)
+        step = max(self.resolution * 0.5, 0.025)
+        steps = max(1, int(math.ceil(dist / step)))
+        for s in range(steps + 1):
+            t = s / steps
+            self.paint_spot(p0[0] + t * dx, p0[1] + t * dy)
 
     def paint_spot(self, x, y):
-
-        if self.coverage_data is None:
+        if self.coverage_data is None or self.static_map_data is None:
             return
-
 
         grid_x = int((x - self.origin_x) / self.resolution)
         grid_y = int((y - self.origin_y) / self.resolution)
 
         brush_radius = 5
-        for i in range(-brush_radius, brush_radius + 1):       # -1, 0, 1
-            for j in range(-brush_radius, brush_radius + 1):   # -1, 0, 1
-
-                # Calculate index
+        for i in range(-brush_radius, brush_radius + 1):
+            for j in range(-brush_radius, brush_radius + 1):
                 check_x = grid_x + i
                 check_y = grid_y + j
-
-                # check boundaries so we dont crash
                 if 0 <= check_x < self.width and 0 <= check_y < self.height:
                     index = check_y * self.width + check_x
-                    if self.coverage_data[index] != 100:
+                    if self.static_map_data[index] == 0 and self.coverage_data[index] != 100:
                         self.coverage_data[index] = 100
 
-
     def publish_grid(self):
-
         msg = OccupancyGrid()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'map'
@@ -116,13 +125,19 @@ class CoverageGridServer(Node):
         msg.data = self.coverage_data
         self.pub.publish(msg)
 
+
 def main(args=None):
     rclpy.init(args=args)
     node = CoverageGridServer()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()
-

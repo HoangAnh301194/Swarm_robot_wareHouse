@@ -224,23 +224,29 @@ colcon build
 source install/setup.bash
 ```
 
-Launch Simulation + Nav2
-
-This launches the Gazebo world, spawns the robots, and starts the Nav2 stack.
+Launch Full Autonomous Coverage Demo (Gazebo + Nav2 + Coverage + RViz2)
 ```bash
-ros2 launch mobile_bot_bringup main_simulation.launch.py
+ros2 launch mobile2_bot_description coverage_demo.launch.py
 ```
-Launch RViz
 
-Use the preconfigured multi-robot RViz setup:
+Or run headless (without Gazebo GUI / RViz2):
 ```bash
-rviz2 -d ~/mobile_bot_ws/src/mobile2_bot_description/config/multi2_robot.rviz
+ros2 launch mobile2_bot_description coverage_demo.launch.py gui:=false rviz:=false
 ```
-Start Coverage Grid Server
+
+Alternatively, launch components separately:
+```bash
+ros2 launch mobile2_bot_description main_simulation.launch.py
+```
+Launch RViz:
+```bash
+rviz2 -d $(ros2 pkg prefix --share mobile2_bot_description)/config/multi2_robot.rviz
+```
+Start Coverage Grid Server:
 ```bash
 ros2 run mobile2_bot_coverage coverage_grid_server
 ```
-Start Dispatcher
+Start Dispatcher:
 ```bash
 ros2 run mobile2_bot_coverage coverage_dispatcher
 ```
