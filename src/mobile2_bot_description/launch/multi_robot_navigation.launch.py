@@ -1,133 +1,121 @@
+import os
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, LogInfo, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch_ros.actions import Node
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node, PushRosNamespace, SetParameter, SetRemap
+from launch_ros.descriptions import ParameterFile
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
-from launch_ros.actions import SetParameter
-from launch_ros.actions import SetRemap
+from nav2_common.launch import RewrittenYaml
+
+
+def _make_robot_nav_group(namespace, params_file, nav2_launch_dir, use_sim_time, autostart,
+                          use_sim_time_bool, autostart_bool):
+    configured_params = ParameterFile(
+        RewrittenYaml(
+            source_file=params_file,
+            root_key=namespace,
+            param_rewrites={'use_sim_time': use_sim_time, 'autostart': autostart},
+            convert_types=True,
+        ),
+        allow_substs=True,
+    )
+
+    tf_remaps = [('/tf', '/tf'), ('/tf_static', '/tf_static'), ('tf', '/tf'), ('tf_static', '/tf_static')]
+
+    return GroupAction([
+        LogInfo(msg=f'=== Launching AMCL + Nav2 for {namespace} ==='),
+        SetParameter(name='use_sim_time', value=use_sim_time_bool),
+        PushRosNamespace(namespace),
+        SetRemap(src='tf', dst='/tf'),
+        SetRemap(src='tf_static', dst='/tf_static'),
+        SetRemap(src='/tf', dst='/tf'),
+        SetRemap(src='/tf_static', dst='/tf_static'),
+        SetRemap(src='map', dst='/map'),
+
+        Node(
+            package='nav2_amcl',
+            executable='amcl',
+            name='amcl',
+            output='screen',
+            parameters=[configured_params],
+            remappings=tf_remaps,
+        ),
+        Node(
+            package='nav2_lifecycle_manager',
+            executable='lifecycle_manager',
+            name='lifecycle_manager_localization',
+            output='screen',
+            parameters=[
+                {'use_sim_time': use_sim_time_bool},
+                {'autostart': autostart_bool},
+                {'node_names': ['amcl']},
+            ],
+        ),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(nav2_launch_dir, 'navigation_launch.py')),
+            launch_arguments={
+                'namespace': namespace,
+                'use_sim_time': use_sim_time,
+                'autostart': autostart,
+                'params_file': params_file,
+                'use_composition': 'False',
+            }.items(),
+        ),
+    ])
+
 
 def generate_launch_description():
+    pkg_share = get_package_share_directory('mobile2_bot_description')
+    nav2_launch_dir = os.path.join(get_package_share_directory('nav2_bringup'), 'launch')
 
-    sim_time_param = SetParameter(name='use_sim_time', value='true')
-    use_sim_time = LaunchConfiguration('use_sim_time', default='true')
-    autostart   = LaunchConfiguration('autostart', default='true')
-    map_yaml    = '/home/anuragpa/maps/global_map.yaml'
+    default_map_yaml = os.path.join(pkg_share, 'maps', 'global_map.yaml')
+    use_sim_time = LaunchConfiguration('use_sim_time')
+    autostart = LaunchConfiguration('autostart')
+    use_sim_time_bool = ParameterValue(use_sim_time, value_type=bool)
+    autostart_bool = ParameterValue(autostart, value_type=bool)
+    map_yaml = LaunchConfiguration('map')
 
-    # Robot-specific parameter files
-    robot1_params = PathJoinSubstitution([
-        FindPackageShare('mobile2_bot_description'),
-        'config',
-        'nav2_robot1.yaml'
+    robot1_params = PathJoinSubstitution([FindPackageShare('mobile2_bot_description'), 'config', 'nav2_robot1.yaml'])
+    robot2_params = PathJoinSubstitution([FindPackageShare('mobile2_bot_description'), 'config', 'nav2_robot2.yaml'])
+
+    global_map_server = GroupAction([
+        LogInfo(msg='=== Launching Shared Global Map Server ==='),
+        Node(
+            package='nav2_map_server',
+            executable='map_server',
+            name='map_server',
+            output='screen',
+            parameters=[
+                {'use_sim_time': use_sim_time_bool},
+                {'yaml_filename': map_yaml},
+                {'frame_id': 'map'},
+            ],
+        ),
+        Node(
+            package='nav2_lifecycle_manager',
+            executable='lifecycle_manager',
+            name='lifecycle_manager_map',
+            output='screen',
+            parameters=[
+                {'use_sim_time': use_sim_time_bool},
+                {'autostart': autostart_bool},
+                {'node_names': ['map_server']},
+            ],
+        ),
     ])
 
-    robot2_params = PathJoinSubstitution([
-        FindPackageShare('mobile2_bot_description'),
-        'config',
-        'nav2_robot2.yaml'
-    ])
+    robot1_nav = _make_robot_nav_group('robot1', robot1_params, nav2_launch_dir, use_sim_time, autostart, use_sim_time_bool, autostart_bool)
+    robot2_nav = _make_robot_nav_group('robot2', robot2_params, nav2_launch_dir, use_sim_time, autostart, use_sim_time_bool, autostart_bool)
 
-    # Nav2 bringup
-    nav2_bringup = PathJoinSubstitution([
-        FindPackageShare("nav2_bringup"),
-        "launch",
-        "bringup_launch.py"
-    ])
-
-
-    # ─────────────────────────────────────────────
-    # Robot 1
-    # ─────────────────────────────────────────────
-    robot1_nav = GroupAction([
-
-        LogInfo(msg="=== Launching Nav2 for Robot1 ==="),
-
-        SetRemap(src='tf', dst='/tf'),
-        SetRemap(src='tf_static', dst='/tf_static'),
-        SetRemap(src='/tf', dst='/tf'),
-        SetRemap(src='/tf_static', dst='/tf_static'),
-
-        SetRemap(src='map', dst='/map'),
-
-        # 3. FORCE SIM TIME (Double Check)
-        SetParameter(name='use_sim_time', value='true'),
-
-        # FORCE STATIC TRANSFORM (Map -> Robot1Odom)
-        # Node(
-        #     package='tf2_ros',
-        #     executable='static_transform_publisher',
-        #     name='robot1_map_to_odom_static',
-        #     arguments=['0', '0', '0', '0', '0', '0', 'map', 'robot1odom'],
-        #     parameters=[{'use_sim_time': True}]
-        # ),
-
-        
-
-        # NAV2 Bringup inside robot1 namespace
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(nav2_bringup),
-            launch_arguments={
-                'use_sim_time':  use_sim_time,
-                'autostart':     autostart,
-                'params_file':   robot1_params,
-                'namespace':     'robot1',
-                'use_namespace': 'true',
-                'map': map_yaml,
-                'use_composition': 'False'
-            }.items()
-        )
-    ])
-
-
-    # Robot 2
-
-    robot2_nav = GroupAction([
-
-        LogInfo(msg="=== Launching Nav2 for Robot2 ==="),
-
-        # 1. FORCE GLOBAL TOPICS
-        SetRemap(src='tf', dst='/tf'),
-        SetRemap(src='tf_static', dst='/tf_static'),
-        SetRemap(src='/tf', dst='/tf'),
-        SetRemap(src='/tf_static', dst='/tf_static'),
-        
-        # 2. FORCE GLOBAL MAP
-        SetRemap(src='map', dst='/map'),
-
-        # 3. FORCE SIM TIME
-        SetParameter(name='use_sim_time', value='true'),
-
-        # FORCE STATIC TRANSFORM (Map -> Robot1Odom)
-        # Node(
-        #     package='tf2_ros',
-        #     executable='static_transform_publisher',
-        #     name='robot2_map_to_odom_static',
-        #     arguments=['5.0', '2.5', '0', '0', '0', '0', 'map', 'robot2odom'],
-        #     parameters=[{'use_sim_time': True}]
-        # ),
-
-        
-
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(nav2_bringup),
-            launch_arguments={
-                'use_sim_time':  use_sim_time,
-                'autostart':     autostart,
-                'params_file':   robot2_params,
-                'namespace':     'robot2',
-                'use_namespace': 'true',
-                'map': map_yaml, 
-                'use_composition': 'False'
-            }.items()
-        )
-    ])
-
-    # MAIN DESCRIPTION
     return LaunchDescription([
-        sim_time_param,
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('autostart', default_value='true'),
-
-        # Start after Gazebo spawns both robots
-        TimerAction(period=3.0, actions=[robot1_nav, robot2_nav])
+        DeclareLaunchArgument('map', default_value=default_map_yaml, description='Full path to global map yaml'),
+        SetParameter(name='use_sim_time', value=use_sim_time_bool),
+        global_map_server,
+        TimerAction(period=2.0, actions=[robot1_nav]),
+        TimerAction(period=8.0, actions=[robot2_nav]),
     ])
