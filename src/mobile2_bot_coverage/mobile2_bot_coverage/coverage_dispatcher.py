@@ -16,7 +16,6 @@ from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from lifecycle_msgs.msg import Transition
 from lifecycle_msgs.srv import ChangeState, GetState
 from nav2_msgs.action import NavigateToPose
-from nav2_msgs.srv import ManageLifecycleNodes
 from nav_msgs.msg import OccupancyGrid
 
 DEFAULT_INITIAL_POSES = {
@@ -44,6 +43,7 @@ class RobotNavHandle:
         self.busy = False
         self.last_status = None
         self.goal_sent_wall = 0.0
+        self.cooldown_until = 0.0
 
     def send_goal(self, pose_stamped, idx):
         goal_msg = NavigateToPose.Goal()
@@ -151,30 +151,43 @@ class MultiRobotDispatcher(Node):
 
         self.nav_initialized = False
         self._lifecycle_clients = {}
+        self._stack_node_clients = {}
+        nav_nodes = (
+            'controller_server',
+            'smoother_server',
+            'planner_server',
+            'behavior_server',
+            'bt_navigator',
+            'waypoint_follower',
+            'velocity_smoother',
+        )
         lifecycle_services = ['/map_server/get_state']
+        self._stack_node_clients['/map_server'] = [(
+            '/map_server',
+            self.create_client(GetState, '/map_server/get_state', callback_group=self.sub_cb_group),
+            self.create_client(ChangeState, '/map_server/change_state', callback_group=self.sub_cb_group),
+        )]
         for r in self.robots:
             lifecycle_services.append(f'/{r}/amcl/get_state')
             lifecycle_services.append(f'/{r}/bt_navigator/get_state')
+            self._stack_node_clients[f'/{r}/amcl'] = [(
+                f'/{r}/amcl',
+                self.create_client(GetState, f'/{r}/amcl/get_state', callback_group=self.sub_cb_group),
+                self.create_client(ChangeState, f'/{r}/amcl/change_state', callback_group=self.sub_cb_group),
+            )]
+            self._stack_node_clients[f'/{r}/bt_navigator'] = [
+                (
+                    f'/{r}/{n}',
+                    self.create_client(GetState, f'/{r}/{n}/get_state', callback_group=self.sub_cb_group),
+                    self.create_client(ChangeState, f'/{r}/{n}/change_state', callback_group=self.sub_cb_group),
+                )
+                for n in nav_nodes
+            ]
         for srv in lifecycle_services:
             node_base = srv.rsplit('/', 1)[0]
-            mgr_srv = None
-            if node_base.endswith('/amcl'):
-                ns = node_base.rsplit('/', 1)[0]
-                mgr_srv = f'{ns}/lifecycle_manager_localization/manage_nodes'
-            elif node_base.endswith('/bt_navigator'):
-                ns = node_base.rsplit('/', 1)[0]
-                mgr_srv = f'{ns}/lifecycle_manager_navigation/manage_nodes'
-            elif node_base == '/map_server':
-                mgr_srv = '/lifecycle_manager_map/manage_nodes'
-            mgr_client = (
-                self.create_client(ManageLifecycleNodes, mgr_srv, callback_group=self.sub_cb_group)
-                if mgr_srv
-                else None
-            )
             self._lifecycle_clients[srv] = (
                 self.create_client(GetState, srv, callback_group=self.sub_cb_group),
                 self.create_client(ChangeState, f'{node_base}/change_state', callback_group=self.sub_cb_group),
-                mgr_client,
             )
 
         threading.Thread(target=self._wait_for_nav2, daemon=True).start()
@@ -193,8 +206,28 @@ class MultiRobotDispatcher(Node):
             time.sleep(0.05)
         return fut.result() if fut.done() else None
 
+    def _recover_stack_direct(self, node_base):
+        nodes = self._stack_node_clients.get(node_base, [])
+        for name, get_cli, chg_cli in nodes:
+            res = self._call_sync_short(get_cli, GetState.Request(), timeout_sec=2.0)
+            if res is None:
+                continue
+            state = res.current_state.label
+            if state == 'unconfigured':
+                self.get_logger().warn(f'Direct CONFIGURE {name}...')
+                creq = ChangeState.Request()
+                creq.transition.id = Transition.TRANSITION_CONFIGURE
+                self._call_sync_short(chg_cli, creq, timeout_sec=5.0)
+                res = self._call_sync_short(get_cli, GetState.Request(), timeout_sec=2.0)
+                state = res.current_state.label if res is not None else state
+            if state == 'inactive':
+                self.get_logger().warn(f'Direct ACTIVATE {name}...')
+                areq = ChangeState.Request()
+                areq.transition.id = Transition.TRANSITION_ACTIVATE
+                self._call_sync_short(chg_cli, areq, timeout_sec=5.0)
+
     def _wait_for_lifecycle_active(self, service_name):
-        client, change_client, mgr_client = self._lifecycle_clients[service_name]
+        client, change_client = self._lifecycle_clients[service_name]
         node_base = service_name.rsplit('/', 1)[0]
         inactive_since = None
         unconfigured_since = None
@@ -222,16 +255,11 @@ class MultiRobotDispatcher(Node):
                     inactive_since = None
                     if unconfigured_since is None:
                         unconfigured_since = time.time()
-                    elif time.time() - unconfigured_since > 10.0 and mgr_client is not None:
+                    elif time.time() - unconfigured_since > 10.0:
                         self.get_logger().warn(
-                            f'{node_base} stuck unconfigured >10s, triggering lifecycle manager RESET + STARTUP...'
+                            f'{node_base} stuck unconfigured >10s, recovering stack directly...'
                         )
-                        rreq = ManageLifecycleNodes.Request()
-                        rreq.command = ManageLifecycleNodes.Request.RESET
-                        self._call_sync_short(mgr_client, rreq, timeout_sec=8.0)
-                        sreq = ManageLifecycleNodes.Request()
-                        sreq.command = ManageLifecycleNodes.Request.STARTUP
-                        self._call_sync_short(mgr_client, sreq, timeout_sec=12.0)
+                        self._recover_stack_direct(node_base)
                         unconfigured_since = time.time()
                 else:
                     inactive_since = None
@@ -349,7 +377,7 @@ class MultiRobotDispatcher(Node):
 
         start_cx = start_idx % width
         start_cy = start_idx // width
-        min_dist_sq = (0.50 / res) ** 2
+        min_dist_sq = (0.55 / res) ** 2
 
         queue = deque([start_idx])
         visited_bfs = {start_idx}
@@ -460,7 +488,7 @@ class MultiRobotDispatcher(Node):
                 return self.index_to_pose(best_idx), best_idx
         return None, None
 
-    def is_safe_goal(self, idx, buffer_radius_cells=2):
+    def is_safe_goal(self, idx, buffer_radius_cells=3):
         with self.lock:
             if self.static_map_data is None or self.map_info is None:
                 return False
@@ -564,6 +592,7 @@ class MultiRobotDispatcher(Node):
                         self._blacklist_patch(handle.current_idx, radius_cells=2)
                     handle.current_idx = None
                 handle.busy = False
+                handle.cooldown_until = time.time() + 1.5
             else:
                 return False
 
@@ -572,6 +601,7 @@ class MultiRobotDispatcher(Node):
             self.release_reservation(prev_idx)
             if handle.last_status in (GoalStatus.STATUS_ABORTED, GoalStatus.STATUS_CANCELED):
                 self.record_failure(prev_idx)
+                handle.cooldown_until = time.time() + 1.5
             elif handle.last_status == GoalStatus.STATUS_SUCCEEDED:
                 with self.lock:
                     uncovered = (
@@ -582,6 +612,9 @@ class MultiRobotDispatcher(Node):
                 if uncovered:
                     self.record_failure(prev_idx)
             handle.current_idx = None
+
+        if time.time() < handle.cooldown_until:
+            return False
 
         other_indices = [
             h.current_idx for r, h in self.handles.items() if r != robot_name and h.current_idx is not None
