@@ -368,6 +368,100 @@ Visualization Manager:
       Value: /coverage_grid_updates
     Use Timestamp: false
     Value: true
+  - Alpha: 1
+    Buffer Length: 1
+    Class: rviz_default_plugins/Path
+    Color: 255; 60; 60
+    Enabled: true
+    Line Style: Lines
+    Line Width: 0.03
+    Name: Trajectory_robot1
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.02
+    Pose Style: None
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot1/trajectory
+    Value: true
+  - Alpha: 1
+    Buffer Length: 1
+    Class: rviz_default_plugins/Path
+    Color: 50; 220; 80
+    Enabled: true
+    Line Style: Lines
+    Line Width: 0.03
+    Name: Trajectory_robot2
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.02
+    Pose Style: None
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot2/trajectory
+    Value: true
+  - Alpha: 1
+    Buffer Length: 1
+    Class: rviz_default_plugins/Path
+    Color: 60; 150; 255
+    Enabled: true
+    Line Style: Lines
+    Line Width: 0.03
+    Name: Trajectory_robot3
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.02
+    Pose Style: None
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot3/trajectory
+    Value: true
+  - Alpha: 1
+    Buffer Length: 1
+    Class: rviz_default_plugins/Path
+    Color: 255; 190; 40
+    Enabled: true
+    Line Style: Lines
+    Line Width: 0.03
+    Name: Trajectory_robot4
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.02
+    Pose Style: None
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot4/trajectory
+    Value: true
+  - Class: rviz_default_plugins/MarkerArray
+    Enabled: true
+    Name: ChargingDocks
+    Topic:
+      Depth: 5
+      Durability Policy: Transient Local
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /charging_docks
+    Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
