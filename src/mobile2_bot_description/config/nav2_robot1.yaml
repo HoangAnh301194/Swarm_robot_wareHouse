@@ -135,8 +135,8 @@ controller_server:
 
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
-      required_movement_radius: 0.15
-      movement_time_allowance: 12.0
+      required_movement_radius: 0.12
+      movement_time_allowance: 15.0
 
     general_goal_checker:
       stateful: True
@@ -300,7 +300,7 @@ planner_server:
     GridBased:
       plugin: "nav2_navfn_planner/NavfnPlanner"
       tolerance: 0.25
-      use_astar: true
+      use_astar: false
       allow_unknown: true
       transform_tolerance: 1.0
 

@@ -1,4 +1,5 @@
 import math
+import time
 import rclpy
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -62,6 +63,7 @@ class CoverageGridServer(Node):
         self.origin_x = 0.0
         self.origin_y = 0.0
         self.grid_dirty = False
+        self.last_pub_wall = 0.0
 
         self.create_timer(0.5, self.timer_callback)
         self.create_timer(0.5, self.trajectory_timer_callback)
@@ -137,9 +139,10 @@ class CoverageGridServer(Node):
                 self.paint_segment(self.prev_poses[r], pose)
                 self.prev_poses[r] = pose
 
-        if self.grid_dirty:
+        if self.grid_dirty and (time.time() - self.last_pub_wall >= 1.0):
             self.publish_grid()
             self.grid_dirty = False
+            self.last_pub_wall = time.time()
 
     def paint_segment(self, p0, p1):
         if p0 is None:

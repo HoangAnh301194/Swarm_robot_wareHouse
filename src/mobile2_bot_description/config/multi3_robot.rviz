@@ -61,7 +61,7 @@ Visualization Manager:
     Enabled: true
     Name: StaticMap
     Topic:
-      Depth: 10
+      Depth: 1
       Durability Policy: Transient Local
       Filter size: 10
       History Policy: Keep Last
@@ -118,7 +118,7 @@ Visualization Manager:
       Mass: false
     Name: RobotModel
     TF Prefix: ''
-    Update Interval: 0.5
+    Update Interval: 1.0
     Value: true
     Visual Enabled: true
   - Alpha: 1
@@ -164,7 +164,7 @@ Visualization Manager:
       Mass: false
     Name: RobotModel
     TF Prefix: ''
-    Update Interval: 0.5
+    Update Interval: 1.0
     Value: true
     Visual Enabled: true
   - Alpha: 1
@@ -254,7 +254,7 @@ Visualization Manager:
       Mass: false
     Name: RobotModel_robot3
     TF Prefix: ''
-    Update Interval: 0.5
+    Update Interval: 1.0
     Value: true
     Visual Enabled: true
   - Alpha: 1
@@ -298,7 +298,7 @@ Visualization Manager:
     Enabled: true
     Name: CoverageGrid
     Topic:
-      Depth: 10
+      Depth: 1
       Durability Policy: Transient Local
       Filter size: 10
       History Policy: Keep Last
@@ -463,7 +463,7 @@ Visualization Manager:
   Global Options:
     Background Color: 48; 48; 48
     Fixed Frame: map
-    Frame Rate: 8
+    Frame Rate: 5
   Name: root
   Tools:
   - Class: rviz_default_plugins/Interact

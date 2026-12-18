@@ -1,11 +1,11 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, TimerAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, SetEnvironmentVariable, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node, SetParameter
+from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 from mobile2_bot_description.fleet_config import get_fleet
@@ -44,8 +44,9 @@ def _launch_setup(context, *args, **kwargs):
 
     spawn_delay = 9.0 if num_robots <= 2 else float(num_robots * 2.5 + 2.0)
 
+    fastdds_xml = os.path.join(pkg_share, 'config', 'fastdds_udp_only.xml')
     return [
-        SetParameter(name='use_sim_time', value=use_sim_time_bool),
+        SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_xml),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(pkg_share, 'launch', robots_launch_file)),
             launch_arguments=robots_args.items(),
@@ -105,7 +106,12 @@ def _launch_setup(context, *args, **kwargs):
                     output='screen',
                     arguments=['-d', default_rviz],
                     parameters=[{'use_sim_time': use_sim_time_bool}],
-                    additional_env={'QT_QPA_PLATFORM': 'xcb', 'LIBGL_ALWAYS_SOFTWARE': '1'},
+                    additional_env={
+                        'QT_QPA_PLATFORM': 'xcb',
+                        'LIBGL_ALWAYS_SOFTWARE': '1',
+                        'LP_NUM_THREADS': '1',
+                        'FASTRTPS_DEFAULT_PROFILES_FILE': fastdds_xml,
+                    },
                 ),
             ],
         ),
