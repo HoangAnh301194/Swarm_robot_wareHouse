@@ -61,9 +61,10 @@ class CoverageGridServer(Node):
         self.resolution = 0.0
         self.origin_x = 0.0
         self.origin_y = 0.0
+        self.grid_dirty = False
 
         self.create_timer(0.5, self.timer_callback)
-        self.create_timer(0.25, self.trajectory_timer_callback)
+        self.create_timer(0.4, self.trajectory_timer_callback)
         self.get_logger().info(
             f'Coverage Grid Server Started for robots={self.robots} (use_sim_time=True). Waiting for /map...'
         )
@@ -79,6 +80,7 @@ class CoverageGridServer(Node):
             self.static_map_data = list(msg.data)
             # 0 = unvisited free cell, 100 = covered free cell, -1 = non-floor (wall/unknown)
             self.coverage_data = [0 if v == 0 else -1 for v in self.static_map_data]
+            self.grid_dirty = True
             floor_count = sum(1 for v in self.static_map_data if v == 0)
             self.get_logger().info(
                 f'Map Received! Size: {self.width}x{self.height}, free floor cells: {floor_count}'
@@ -121,7 +123,6 @@ class CoverageGridServer(Node):
                 ps.pose.orientation.w = qw
                 path_msg.poses.append(ps)
                 self.last_traj_xy[r] = (x, y)
-            if path_msg.poses:
                 path_msg.header.stamp = now
                 self.traj_pubs[r].publish(path_msg)
 
@@ -135,7 +136,9 @@ class CoverageGridServer(Node):
                 self.paint_segment(self.prev_poses[r], pose)
                 self.prev_poses[r] = pose
 
-        self.publish_grid()
+        if self.grid_dirty:
+            self.publish_grid()
+            self.grid_dirty = False
 
     def paint_segment(self, p0, p1):
         if p0 is None:
@@ -166,6 +169,7 @@ class CoverageGridServer(Node):
                     index = check_y * self.width + check_x
                     if self.static_map_data[index] == 0 and self.coverage_data[index] != 100:
                         self.coverage_data[index] = 100
+                        self.grid_dirty = True
 
     def publish_grid(self):
         msg = OccupancyGrid()

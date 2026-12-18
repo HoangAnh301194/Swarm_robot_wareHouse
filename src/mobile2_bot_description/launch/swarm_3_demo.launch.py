@@ -14,7 +14,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_composition', default_value='False', description='Use composed Nav2 containers'),
         DeclareLaunchArgument('gui', default_value='true', description='Launch Gazebo client GUI'),
         DeclareLaunchArgument('rviz', default_value='true', description='Launch RViz2 visualization'),
-        DeclareLaunchArgument('visualize_lidar', default_value='true', description='Visualize LiDAR rays in Gazebo'),
+        DeclareLaunchArgument('visualize_lidar', default_value='false', description='Visualize LiDAR rays in Gazebo'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(pkg_share, 'launch', 'coverage_demo.launch.py')),
             launch_arguments={
