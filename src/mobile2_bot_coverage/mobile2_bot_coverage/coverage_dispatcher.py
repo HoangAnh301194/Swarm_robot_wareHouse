@@ -1,4 +1,5 @@
 from collections import deque
+import heapq
 import json
 import math
 import threading
@@ -175,6 +176,7 @@ class MultiRobotDispatcher(Node):
         self.v_sweep_dirs = {}
         self.x_dirs = {}
         self.zone_bounds = {}
+        self.zone_masks = {}
         self.robot_phase = {}
         self.queued_cleanup_goals = {}
         self.queued_lane_handoff = {}
@@ -422,6 +424,7 @@ class MultiRobotDispatcher(Node):
             time.sleep(0.5)
 
         self.nav_initialized = True
+        self._rebalance_2d_zones(uncovered_only=False)
         self.get_logger().info('All robots Nav2, AMCL poses, and Coverage Grid Ready! Starting swarm coverage.')
 
     def _add_robot_cb(self, msg):
@@ -528,7 +531,8 @@ class MultiRobotDispatcher(Node):
                 self._refresh_amcl_tf(r)
             time.sleep(0.5)
         self.robot_ready[r] = True
-        self.get_logger().info(f'{self.handles[r].name} ({r}) Nav2/AMCL ready -> joining live swarm!')
+        self._rebalance_2d_zones(uncovered_only=True)
+        self.get_logger().info(f'{self.handles[r].name} ({r}) Nav2/AMCL ready -> joining live swarm with 2D rebalanced zones!')
 
     def publish_initial_pose(self, publisher, x, y):
         msg = PoseWithCovarianceStamped()
@@ -676,26 +680,114 @@ class MultiRobotDispatcher(Node):
                             if 0 <= nx < w and sdata[row + nx] == 0:
                                 reach_mask[row + nx] = True
             self.reachable_indices = [i for i in self.floor_indices if reach_mask[i]]
-
-            n_rob = max(1, len(self.robots))
-            sorted_cys = sorted(idx // w for idx in self.floor_indices)
-            if sorted_cys:
-                total = len(sorted_cys)
-                bounds = {}
-                for i, r in enumerate(self.robots):
-                    lo_idx = int((i * total) / n_rob)
-                    hi_idx = int(((i + 1) * total) / n_rob) - 1
-                    lo_cy = 0 if i == 0 else sorted_cys[lo_idx]
-                    hi_cy = (h - 1) if i == n_rob - 1 else sorted_cys[hi_idx]
-                    bounds[r] = (lo_cy, hi_cy)
-                self.zone_bounds = bounds
-                res = msg.info.resolution
-                oy = msg.info.origin.position.y
-                zone_str = ', '.join(
-                    f'{r}:y=[{oy + b[0] * res:.2f},{oy + b[1] * res:.2f}]' for r, b in bounds.items()
-                )
-                self.get_logger().info(f'Assigned equal-area coverage zones: {zone_str}')
+        self._rebalance_2d_zones(uncovered_only=False)
         self._publish_pass2_grid(force=True)
+
+    def _rebalance_2d_zones(self, uncovered_only=False, custom_poses=None):
+        """Balanced Multi-Source BFS 2D partition over (x, y) anchored at each robot's position."""
+        with self.lock:
+            if not self.static_map_data or self.map_info is None or not self.floor_indices:
+                return
+            w, h = self.map_info.width, self.map_info.height
+            res = self.map_info.resolution
+            ox, oy = self.map_info.origin.position.x, self.map_info.origin.position.y
+            sdata = self.static_map_data
+            cov = self.coverage_data if (uncovered_only and self.coverage_data is not None) else None
+            active = [
+                r for r in self.robots
+                if self.robot_ready.get(r, True)
+                and self.robot_phase.get(r) not in ('DOCKING_NAV', 'DOCKING_ALIGN', 'DOCKED')
+            ]
+            if not active:
+                active = list(self.robots)
+
+            snap_pool = self.reachable_indices if self.reachable_indices else self.floor_indices
+            reach_set = set(snap_pool)
+            seeds = []
+            for i, r in enumerate(active):
+                pose = None
+                if custom_poses and r in custom_poses:
+                    pose = custom_poses[r]
+                else:
+                    pose = self._get_live_pose_xy(r) or self.poses.get(r) or self._profile_init_poses.get(r)
+                if pose is None:
+                    continue
+                idx = self.pose_to_index(pose[0], pose[1])
+                if idx is None or idx not in reach_set:
+                    # Snap to nearest reachable floor cell so seeds never land in wall cracks/pockets
+                    gx = max(0, min(w - 1, int((pose[0] - ox) / res)))
+                    gy = max(0, min(h - 1, int((pose[1] - oy) / res)))
+                    best_i, best_d = None, 1e18
+                    for fi in snap_pool:
+                        fx, fy = fi % w, fi // w
+                        d = (fx - gx) ** 2 + (fy - gy) ** 2
+                        if d < best_d:
+                            best_d, best_i = d, fi
+                    idx = best_i
+                if idx is not None:
+                    seeds.append((r, idx))
+
+            if not seeds:
+                return
+
+            n_rob = len(seeds)
+            target_cells = (
+                sum(1 for fi in self.floor_indices if cov is None or cov[fi] == 0) / max(1, n_rob)
+            )
+            target_cells = max(1.0, target_cells)
+
+            masks = {r: [False] * (w * h) for r in self.robots}
+            owner = [-1] * (w * h)
+            counts = [0] * n_rob
+            heap = []
+            seq = 0
+            for ri, (_, s_idx) in enumerate(seeds):
+                if owner[s_idx] == -1:
+                    owner[s_idx] = ri
+                    masks[seeds[ri][0]][s_idx] = True
+                    counts[ri] += 1
+                    heapq.heappush(heap, (0.0, 0, seq, ri, s_idx))
+                    seq += 1
+
+            while heap:
+                _, dist, _, ri, curr = heapq.heappop(heap)
+                cx, cy = curr % w, curr // w
+                ndist = dist + 1
+                rname = seeds[ri][0]
+                for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                    if 0 <= nx < w and 0 <= ny < h:
+                        n_idx = ny * w + nx
+                        if owner[n_idx] == -1 and sdata[n_idx] == 0:
+                            owner[n_idx] = ri
+                            masks[rname][n_idx] = True
+                            if cov is None or cov[n_idx] == 0:
+                                counts[ri] += 1
+                            # Smooth area-balancing weight keeps regions equal-area & obstacle-aware
+                            prio = ndist * (1.0 + 0.75 * (counts[ri] / target_cells))
+                            heapq.heappush(heap, (prio, ndist, seq, ri, n_idx))
+                            seq += 1
+
+            # Any disconnected pocket falls back to nearest seed robot
+            for fi in self.floor_indices:
+                if owner[fi] == -1 and seeds:
+                    fx, fy = fi % w, fi // w
+                    best_ri = min(
+                        range(n_rob),
+                        key=lambda ri: (fx - (seeds[ri][1] % w)) ** 2 + (fy - (seeds[ri][1] // w)) ** 2,
+                    )
+                    masks[seeds[best_ri][0]][fi] = True
+                    counts[best_ri] += 1
+
+            self.zone_masks = masks
+            summary = []
+            for ri, (rname, _) in enumerate(seeds):
+                xs = [ox + (fi % w) * res for fi in self.floor_indices if masks[rname][fi]]
+                ys = [oy + (fi // w) * res for fi in self.floor_indices if masks[rname][fi]]
+                if xs and ys:
+                    summary.append(
+                        f'{rname}:{counts[ri]}c(x=[{min(xs):.1f},{max(xs):.1f}],y=[{min(ys):.1f},{max(ys):.1f}])'
+                    )
+            self.get_logger().info(f'2D Balanced Zones (uncovered_only={uncovered_only}): {", ".join(summary)}')
 
     def _pose_cb(self, robot_name, msg):
         self.poses[robot_name] = (msg.pose.pose.position.x, msg.pose.pose.position.y)
@@ -873,11 +965,11 @@ class MultiRobotDispatcher(Node):
         return True
 
     def _scan_axis_lane_segment(
-        self, axis, start_cx, start_cy, direction, width, height, y_lo, y_hi,
+        self, axis, start_cx, start_cy, direction, width, height, zone_mask,
         target_data, safe_mask, reserved, blacklisted, other_indices, other_poses,
         min_steps=6, max_steps=160, min_g_sep=1.6, min_r_sep=1.2
     ):
-        """Walk along horizontal row (`axis='h'`) or vertical col (`axis='v'`) inside [y_lo, y_hi]."""
+        """Walk along horizontal row (`axis='h'`) or vertical col (`axis='v'`) inside zone_mask."""
         best_idx = None
         best_step = 0
         last_safe_idx = None
@@ -885,10 +977,10 @@ class MultiRobotDispatcher(Node):
         for step in range(1, max_steps + 1):
             nx = start_cx + direction * step if axis == 'h' else start_cx
             ny = start_cy if axis == 'h' else start_cy + direction * step
-            if nx < 0 or nx >= width or ny < y_lo or ny > y_hi or ny < 0 or ny >= height:
+            if nx < 0 or nx >= width or ny < 0 or ny >= height:
                 break
             n_idx = ny * width + nx
-            if not safe_mask[n_idx]:
+            if (zone_mask is not None and not zone_mask[n_idx]) or not safe_mask[n_idx]:
                 break
             if not self._is_cell_clear_of_peers(n_idx, other_indices, other_poses, min_g_sep, min_r_sep):
                 break
@@ -922,28 +1014,28 @@ class MultiRobotDispatcher(Node):
                 pose.pose.orientation.w = math.cos(0.5 * yaw)
         return pose
 
-    def _count_lane_unvisited(self, axis, lane_coord, width, y_lo, y_hi, target_data, safe_mask, blacklisted):
+    def _count_lane_unvisited(self, axis, lane_coord, width, height, zone_mask, target_data, safe_mask, blacklisted):
         cnt = 0
         if axis == 'h':
-            if not (y_lo <= lane_coord <= y_hi):
+            if not (0 <= lane_coord < height):
                 return 0
             row = lane_coord * width
             for x in range(width):
                 idx = row + x
-                if safe_mask[idx] and target_data[idx] == 0 and idx not in blacklisted:
+                if (zone_mask is None or zone_mask[idx]) and safe_mask[idx] and target_data[idx] == 0 and idx not in blacklisted:
                     cnt += 1
         else:
             if not (0 <= lane_coord < width):
                 return 0
-            for y in range(y_lo, y_hi + 1):
+            for y in range(height):
                 idx = y * width + lane_coord
-                if safe_mask[idx] and target_data[idx] == 0 and idx not in blacklisted:
+                if (zone_mask is None or zone_mask[idx]) and safe_mask[idx] and target_data[idx] == 0 and idx not in blacklisted:
                     cnt += 1
         return cnt
 
     def _find_axis_lane_goal(
         self, axis, robot_name, start_idx, start_cx, start_cy,
-        y_lo, y_hi, width, height, res, target_data, static_data, safe_mask,
+        zone_mask, width, height, res, target_data, static_data, safe_mask,
         turn_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=True,
         assist_mode=False
     ):
@@ -966,21 +1058,21 @@ class MultiRobotDispatcher(Node):
         start_lane = start_cy if axis == 'h' else start_cx
         nearest_lane = int(round(start_lane / lane_step)) * lane_step
         if abs(nearest_lane - start_lane) <= 1:
-            if axis == 'h' and y_lo <= nearest_lane <= y_hi:
+            if axis == 'h' and 0 <= nearest_lane < height:
                 lane_start_idx = nearest_lane * width + start_cx
-                if safe_mask[lane_start_idx]:
+                if (zone_mask is None or zone_mask[lane_start_idx]) and safe_mask[lane_start_idx]:
                     target_idx = self._scan_axis_lane_segment(
-                        'h', start_cx, nearest_lane, sweep_dir, width, height, y_lo, y_hi,
+                        'h', start_cx, nearest_lane, sweep_dir, width, height, zone_mask,
                         target_data, safe_mask, reserved, blacklisted, other_indices, other_poses,
                         min_steps=stage1_min_steps, max_steps=160, min_g_sep=min_g_sep, min_r_sep=min_r_sep
                     )
                     if target_idx is not None:
                         return target_idx
-            elif axis == 'v' and 0 <= nearest_lane < width and y_lo <= start_cy <= y_hi:
+            elif axis == 'v' and 0 <= nearest_lane < width and 0 <= start_cy < height:
                 lane_start_idx = start_cy * width + nearest_lane
-                if safe_mask[lane_start_idx]:
+                if (zone_mask is None or zone_mask[lane_start_idx]) and safe_mask[lane_start_idx]:
                     target_idx = self._scan_axis_lane_segment(
-                        'v', nearest_lane, start_cy, sweep_dir, width, height, y_lo, y_hi,
+                        'v', nearest_lane, start_cy, sweep_dir, width, height, zone_mask,
                         target_data, safe_mask, reserved, blacklisted, other_indices, other_poses,
                         min_steps=stage1_min_steps, max_steps=160, min_g_sep=min_g_sep, min_r_sep=min_r_sep
                     )
@@ -1016,7 +1108,7 @@ class MultiRobotDispatcher(Node):
             dist_sq = dx_c * dx_c + dy_c * dy_c
 
             if (
-                y_lo <= curr_cy <= y_hi
+                (zone_mask is None or zone_mask[curr_idx])
                 and target_data[curr_idx] == 0
                 and static_data[curr_idx] == 0
                 and curr_idx not in reserved
@@ -1033,7 +1125,7 @@ class MultiRobotDispatcher(Node):
                 unvis_cnt = lane_unvisited_cache.get(curr_lane)
                 if unvis_cnt is None:
                     unvis_cnt = self._count_lane_unvisited(
-                        axis, curr_lane, width, y_lo, y_hi, target_data, safe_mask, blacklisted
+                        axis, curr_lane, width, height, zone_mask, target_data, safe_mask, blacklisted
                     )
                     lane_unvisited_cache[curr_lane] = unvis_cnt
 
@@ -1089,10 +1181,10 @@ class MultiRobotDispatcher(Node):
                 while s != start_sweep:
                     ns = s + step_to_start
                     nx, ny = (ns, chosen_cy) if axis == 'h' else (chosen_cx, ns)
-                    if axis == 'v' and not (y_lo <= ny <= y_hi):
+                    if not (0 <= nx < width and 0 <= ny < height):
                         break
                     n_idx = ny * width + nx
-                    valid_turn = safe_mask[n_idx]
+                    valid_turn = safe_mask[n_idx] and (zone_mask is None or zone_mask[n_idx])
                     if (
                         not valid_turn
                         or n_idx in reserved
@@ -1113,18 +1205,18 @@ class MultiRobotDispatcher(Node):
             # Orient sweep direction toward the longer unobstructed half of the lane
             neg_free = 0
             s = chosen_sweep - 1
-            while s >= (0 if axis == 'h' else y_lo):
+            while s >= 0:
                 n_idx = (chosen_cy * width + s) if axis == 'h' else (s * width + chosen_cx)
-                if not safe_mask[n_idx]:
+                if not safe_mask[n_idx] or (zone_mask is not None and not zone_mask[n_idx]):
                     break
                 neg_free += 1
                 s -= 1
             pos_free = 0
             s = chosen_sweep + 1
-            max_lim = (width - 1) if axis == 'h' else y_hi
+            max_lim = (width - 1) if axis == 'h' else (height - 1)
             while s <= max_lim:
                 n_idx = (chosen_cy * width + s) if axis == 'h' else (s * width + chosen_cx)
-                if not safe_mask[n_idx]:
+                if not safe_mask[n_idx] or (zone_mask is not None and not zone_mask[n_idx]):
                     break
                 pos_free += 1
                 s += 1
@@ -1135,7 +1227,7 @@ class MultiRobotDispatcher(Node):
             # Pair exact perpendicular lane-start + full lane sweep for seamless centerline handoff
             if abs(chosen_lane - start_lane) <= 8:
                 far_idx = self._scan_axis_lane_segment(
-                    axis, chosen_cx, chosen_cy, new_dir, width, height, y_lo, y_hi,
+                    axis, chosen_cx, chosen_cy, new_dir, width, height, zone_mask,
                     target_data, safe_mask, reserved, blacklisted, other_indices, other_poses,
                     min_steps=6, max_steps=160, min_g_sep=min_g_sep, min_r_sep=min_r_sep
                 )
@@ -1147,15 +1239,15 @@ class MultiRobotDispatcher(Node):
 
         return chosen_idx
 
-    def _extend_line(self, start_x, start_y, dx, dy, width, height, y_lo, y_hi, safe_mask, other_indices, other_poses, max_steps=100):
+    def _extend_line(self, start_x, start_y, dx, dy, width, height, zone_mask, safe_mask, other_indices, other_poses, max_steps=100):
         cells = []
         x, y = start_x, start_y
         for _ in range(max_steps):
             nx, ny = x + dx, y + dy
-            if nx < 0 or nx >= width or ny < y_lo or ny > y_hi or ny < 0 or ny >= height:
+            if nx < 0 or nx >= width or ny < 0 or ny >= height:
                 break
             n_idx = ny * width + nx
-            if not safe_mask[n_idx]:
+            if (zone_mask is not None and not zone_mask[n_idx]) or not safe_mask[n_idx]:
                 break
             if not self._is_cell_clear_of_peers(n_idx, other_indices, other_poses, min_goal_sep_m=0.90, min_robot_sep_m=0.75):
                 break
@@ -1196,7 +1288,7 @@ class MultiRobotDispatcher(Node):
 
     def _find_perimeter_goal(
         self, robot_name, start_idx, start_cx, start_cy,
-        y_lo, y_hi, width, height, res, cov_data, static_data, perim_mask,
+        zone_mask, width, height, res, cov_data, static_data, perim_mask,
         reserved, blacklisted, other_indices, other_poses, min_g_sep=1.6, min_r_sep=1.4
     ):
         """Sweep along safe wall/pillar contour ring (`buf=6..8`) where uncovered reachable edge cells remain."""
@@ -1218,7 +1310,7 @@ class MultiRobotDispatcher(Node):
             curr_cy = curr_idx // width
             dist_sq = (curr_cx - start_cx) ** 2 + (curr_cy - start_cy) ** 2
             if (
-                y_lo <= curr_cy <= y_hi
+                (zone_mask is None or zone_mask[curr_idx])
                 and perim_mask[curr_idx]
                 and curr_idx not in reserved
                 and curr_idx not in blacklisted
@@ -1271,11 +1363,12 @@ class MultiRobotDispatcher(Node):
                 (1, 1), (1, -1), (-1, 1), (-1, -1),
             ):
                 nx, ny = cur_x + dx, cur_y + dy
-                if not (0 <= nx < width and y_lo <= ny <= y_hi and 0 <= ny < height):
+                if not (0 <= nx < width and 0 <= ny < height):
                     continue
                 n_idx = ny * width + nx
                 if (
-                    n_idx in visited_walk
+                    (zone_mask is not None and not zone_mask[n_idx])
+                    or n_idx in visited_walk
                     or not perim_mask[n_idx]
                     or n_idx in reserved
                     or n_idx in blacklisted
@@ -1329,7 +1422,7 @@ class MultiRobotDispatcher(Node):
 
     def _find_cleanup_row_col_goal(
         self, robot_name, start_idx, start_cx, start_cy,
-        y_lo, y_hi, width, height, res, cov_data, static_data, safe_mask,
+        zone_mask, width, height, res, cov_data, static_data, safe_mask,
         reserved, blacklisted, other_indices, other_poses, strict_peers=True,
         min_white_cells=2, min_g_sep_override=None, min_r_sep_override=None
     ):
@@ -1365,7 +1458,7 @@ class MultiRobotDispatcher(Node):
             curr_cy = curr_idx // width
             dist_sq = (curr_cx - start_cx) ** 2 + (curr_cy - start_cy) ** 2
             if (
-                y_lo <= curr_cy <= y_hi
+                (zone_mask is None or zone_mask[curr_idx])
                 and cov_data[curr_idx] == 0
                 and static_data[curr_idx] == 0
                 and safe_mask[curr_idx]
@@ -1376,13 +1469,13 @@ class MultiRobotDispatcher(Node):
                 and self._is_cell_clear_of_peers(curr_idx, other_indices, other_poses, min_g_sep, min_r_sep)
             ):
                 wx, wy = curr_cx, curr_cy
-                h_left = self._extend_line(wx, wy, -1, 0, width, height, y_lo, y_hi, safe_mask, other_indices, other_poses)
-                h_right = self._extend_line(wx, wy, 1, 0, width, height, y_lo, y_hi, safe_mask, other_indices, other_poses)
+                h_left = self._extend_line(wx, wy, -1, 0, width, height, zone_mask, safe_mask, other_indices, other_poses)
+                h_right = self._extend_line(wx, wy, 1, 0, width, height, zone_mask, safe_mask, other_indices, other_poses)
                 h_line = list(reversed(h_left)) + [curr_idx] + h_right
                 h_white = sum(1 for i in h_line if cov_data[i] == 0)
 
-                v_down = self._extend_line(wx, wy, 0, -1, width, height, y_lo, y_hi, safe_mask, other_indices, other_poses)
-                v_up = self._extend_line(wx, wy, 0, 1, width, height, y_lo, y_hi, safe_mask, other_indices, other_poses)
+                v_down = self._extend_line(wx, wy, 0, -1, width, height, zone_mask, safe_mask, other_indices, other_poses)
+                v_up = self._extend_line(wx, wy, 0, 1, width, height, zone_mask, safe_mask, other_indices, other_poses)
                 v_line = list(reversed(v_down)) + [curr_idx] + v_up
                 v_white = sum(1 for i in v_line if cov_data[i] == 0)
 
@@ -1456,7 +1549,7 @@ class MultiRobotDispatcher(Node):
             perim_mask = self.perim_ring_mask
             reserved = set(self.reserved_indices)
             blacklisted = set(self.blacklisted)
-            y_lo, y_hi = self.zone_bounds.get(robot_name, (0, height - 1))
+            zone_mask = self.zone_masks.get(robot_name)
 
         if robot_pose_xy is None:
             return None, None
@@ -1467,12 +1560,12 @@ class MultiRobotDispatcher(Node):
         start_cy = start_idx // width
         phase = self.robot_phase.get(robot_name, 'PASS1_H')
 
-        # 1. PASS1_H: horizontal sweep in assigned home zone
+        # 1. PASS1_H: horizontal sweep in assigned 2D home zone
         if phase == 'PASS1_H':
             for strict in (True, False):
                 idx = self._find_axis_lane_goal(
                     'h', robot_name, start_idx, start_cx, start_cy,
-                    y_lo, y_hi, width, height, res, cov_data, static_data, safe_mask,
+                    zone_mask, width, height, res, cov_data, static_data, safe_mask,
                     turn_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=strict
                 )
                 if idx is not None:
@@ -1485,12 +1578,12 @@ class MultiRobotDispatcher(Node):
             self.get_logger().info(f'{self.handles[robot_name].name} Pass 1 (Horizontal) complete -> starting Pass 2 (Vertical).')
             phase = 'PASS2_V'
 
-        # 2. PASS2_V: vertical cross-hatch sweep in assigned home zone
+        # 2. PASS2_V: vertical cross-hatch sweep in assigned 2D home zone
         if phase == 'PASS2_V':
             for strict in (True, False):
                 idx = self._find_axis_lane_goal(
                     'v', robot_name, start_idx, start_cx, start_cy,
-                    y_lo, y_hi, width, height, res, p2_data, static_data, safe_mask,
+                    zone_mask, width, height, res, p2_data, static_data, safe_mask,
                     turn_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=strict
                 )
                 if idx is not None:
@@ -1507,7 +1600,7 @@ class MultiRobotDispatcher(Node):
             for target_axis, target_grid in (('v', p2_data), ('h', cov_data)):
                 idx = self._find_axis_lane_goal(
                     target_axis, robot_name, start_idx, start_cx, start_cy,
-                    0, height - 1, width, height, res, target_grid, static_data, safe_mask,
+                    None, width, height, res, target_grid, static_data, safe_mask,
                     turn_mask, reserved, blacklisted, other_indices, other_poses,
                     strict_peers=True, assist_mode=True
                 )
@@ -1525,14 +1618,14 @@ class MultiRobotDispatcher(Node):
             _, _, _, _, _, r_ratio, _, _, _ = self.get_coverage_stats()
             idx = self._find_perimeter_goal(
                 robot_name, start_idx, start_cx, start_cy,
-                y_lo, y_hi, width, height, res, cov_data, static_data, perim_mask,
+                zone_mask, width, height, res, cov_data, static_data, perim_mask,
                 reserved, blacklisted, other_indices, other_poses,
                 min_g_sep=1.6, min_r_sep=1.4
             )
             if idx is None and r_ratio < 0.985:
                 idx = self._find_perimeter_goal(
                     robot_name, start_idx, start_cx, start_cy,
-                    0, height - 1, width, height, res, cov_data, static_data, perim_mask,
+                    None, width, height, res, cov_data, static_data, perim_mask,
                     reserved, blacklisted, other_indices, other_poses,
                     min_g_sep=2.4, min_r_sep=2.2
                 )
@@ -1552,7 +1645,7 @@ class MultiRobotDispatcher(Node):
             if r_ratio >= 0.982:
                 idx = self._find_cleanup_row_col_goal(
                     robot_name, start_idx, start_cx, start_cy,
-                    y_lo, y_hi, width, height, res, cov_data, static_data, safe_mask,
+                    zone_mask, width, height, res, cov_data, static_data, safe_mask,
                     reserved, blacklisted, other_indices, other_poses,
                     strict_peers=True, min_white_cells=3
                 )
@@ -1564,7 +1657,7 @@ class MultiRobotDispatcher(Node):
                 for strict in (True, False):
                     idx = self._find_cleanup_row_col_goal(
                         robot_name, start_idx, start_cx, start_cy,
-                        y_lo, y_hi, width, height, res, cov_data, static_data, safe_mask,
+                        zone_mask, width, height, res, cov_data, static_data, safe_mask,
                         reserved, blacklisted, other_indices, other_poses,
                         strict_peers=strict, min_white_cells=2
                     )
@@ -1574,7 +1667,7 @@ class MultiRobotDispatcher(Node):
                         return self._make_goal_pose(idx, robot_pose_xy), idx
                 idx = self._find_cleanup_row_col_goal(
                     robot_name, start_idx, start_cx, start_cy,
-                    0, height - 1, width, height, res, cov_data, static_data, safe_mask,
+                    None, width, height, res, cov_data, static_data, safe_mask,
                     reserved, blacklisted, other_indices, other_poses,
                     strict_peers=True, min_white_cells=4,
                     min_g_sep_override=2.2, min_r_sep_override=2.0
