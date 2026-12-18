@@ -22,8 +22,8 @@ def _launch_setup(context, *args, **kwargs):
     gui = LaunchConfiguration('gui')
     rviz = LaunchConfiguration('rviz')
     visualize_lidar = LaunchConfiguration('visualize_lidar')
-    map_arg = LaunchConfiguration('map').perform(context)
-    world_arg = LaunchConfiguration('world').perform(context)
+    map_arg = os.path.expanduser(LaunchConfiguration('map').perform(context))
+    world_arg = os.path.expanduser(LaunchConfiguration('world').perform(context))
     if map_profile == 'small' and not map_arg:
         map_yaml = os.path.join(pkg_share, 'maps', 'small_map.yaml')
     elif map_arg:
