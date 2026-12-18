@@ -24,7 +24,7 @@ import tf2_ros
 from visualization_msgs.msg import Marker, MarkerArray
 
 try:
-    from mobile2_bot_description.fleet_config import DEFAULT_DOCKS, DEFAULT_FLEET
+    from mobile2_bot_description.fleet_config import DEFAULT_DOCKS, DEFAULT_FLEET, get_docks, get_fleet
     DEFAULT_INITIAL_POSES = {name: (x, y) for name, x, y, _ in DEFAULT_FLEET}
 except Exception:
     DEFAULT_INITIAL_POSES = {
@@ -39,6 +39,10 @@ except Exception:
         'robot3': (2.60, 11.05, 0.0, 0.35),
         'robot4': (4.30, 8.80, 0.0, 0.35),
     }
+    def get_fleet(n, profile='room'):
+        return list((k, v[0], v[1], 0.0) for k, v in DEFAULT_INITIAL_POSES.items())[:n]
+    def get_docks(profile='room'):
+        return DEFAULT_DOCKS
 
 
 def _normalize_angle(angle):
@@ -128,6 +132,10 @@ class MultiRobotDispatcher(Node):
 
         self.declare_parameter('robots', ['robot1', 'robot2'])
         self.robots = list(self.get_parameter('robots').value)
+        self.declare_parameter('map_profile', 'room')
+        self.map_profile = str(self.get_parameter('map_profile').value)
+        self._profile_docks = get_docks(self.map_profile)
+        self._profile_init_poses = {name: (x, y) for name, x, y, _ in get_fleet(4, self.map_profile)}
         self.declare_parameter('dock_half_size', 0.35)
         self.dock_half_size = float(self.get_parameter('dock_half_size').value)
 
@@ -193,7 +201,7 @@ class MultiRobotDispatcher(Node):
             self.robot_phase[r] = 'PASS1_H'
             self.queued_cleanup_goals[r] = None
             self.queued_lane_handoff[r] = None
-            dx, dy, dyaw, dhalf = DEFAULT_DOCKS.get(r, (0.0, 0.0, 0.0, self.dock_half_size))
+            dx, dy, dyaw, dhalf = self._profile_docks.get(r, (0.0, 0.0, 0.0, self.dock_half_size))
             self.dock_stations[r] = (dx, dy, dyaw, self.dock_half_size if self.dock_half_size > 0 else dhalf)
             self.dock_retries[r] = 0
             self.align_ok_count[r] = 0
@@ -406,8 +414,8 @@ class MultiRobotDispatcher(Node):
                 break
             if ready:
                 for r in self.robots:
-                    if self.poses[r] is None and r in DEFAULT_INITIAL_POSES:
-                        ix, iy = DEFAULT_INITIAL_POSES[r]
+                    if self.poses[r] is None and r in self._profile_init_poses:
+                        ix, iy = self._profile_init_poses[r]
                         self.publish_initial_pose(self.init_pubs[r], ix, iy)
                     elif not self._is_tf_fresh(r, min_margin_sec=0.25):
                         self._refresh_amcl_tf(r)

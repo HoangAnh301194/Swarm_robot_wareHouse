@@ -14,14 +14,28 @@ from mobile2_bot_description.fleet_config import get_fleet
 def _launch_setup(context, *args, **kwargs):
     pkg_share = get_package_share_directory('mobile2_bot_description')
     num_robots = int(LaunchConfiguration('num_robots').perform(context))
-    robot_names = [r[0] for r in get_fleet(num_robots)]
+    map_profile = LaunchConfiguration('map_profile').perform(context)
+    robot_names = [r[0] for r in get_fleet(num_robots, map_profile)]
 
     use_sim_time = LaunchConfiguration('use_sim_time')
     use_sim_time_bool = ParameterValue(use_sim_time, value_type=bool)
     gui = LaunchConfiguration('gui')
     rviz = LaunchConfiguration('rviz')
     visualize_lidar = LaunchConfiguration('visualize_lidar')
-    map_yaml = LaunchConfiguration('map')
+    map_arg = LaunchConfiguration('map').perform(context)
+    world_arg = LaunchConfiguration('world').perform(context)
+    if map_profile == 'small' and not map_arg:
+        map_yaml = os.path.join(pkg_share, 'maps', 'small_map.yaml')
+    elif map_arg:
+        map_yaml = map_arg
+    else:
+        map_yaml = os.path.join(pkg_share, 'maps', 'global_map.yaml')
+    if map_profile == 'small' and not world_arg:
+        world_sdf = os.path.join(pkg_share, 'worlds', 'small_room.sdf')
+    elif world_arg:
+        world_sdf = world_arg
+    else:
+        world_sdf = os.path.join(pkg_share, 'worlds', 'room.sdf')
     autostart = LaunchConfiguration('autostart')
     use_composition = LaunchConfiguration('use_composition')
 
@@ -36,6 +50,8 @@ def _launch_setup(context, *args, **kwargs):
     robots_launch_file = 'swarm_robots.launch.py'
     robots_args = {
         'num_robots': str(num_robots),
+        'map_profile': map_profile,
+        'world': world_sdf,
         'use_sim_time': use_sim_time,
         'gui': gui,
         'visualize_lidar': visualize_lidar,
@@ -61,6 +77,7 @@ def _launch_setup(context, *args, **kwargs):
                     ),
                     launch_arguments={
                         'num_robots': str(num_robots),
+                        'map_profile': map_profile,
                         'use_composition': use_composition,
                         'use_sim_time': use_sim_time,
                         'autostart': autostart,
@@ -91,7 +108,7 @@ def _launch_setup(context, *args, **kwargs):
                     executable='coverage_dispatcher',
                     name='multi_robot_dispatcher',
                     output='screen',
-                    parameters=[{'use_sim_time': use_sim_time_bool, 'robots': robot_names}],
+                    parameters=[{'use_sim_time': use_sim_time_bool, 'robots': robot_names, 'map_profile': map_profile}],
                 ),
                 Node(
                     package='mobile2_bot_coverage',
@@ -133,17 +150,16 @@ def _launch_setup(context, *args, **kwargs):
 
 
 def generate_launch_description():
-    pkg_share = get_package_share_directory('mobile2_bot_description')
-    default_map = os.path.join(pkg_share, 'maps', 'global_map.yaml')
-
     return LaunchDescription([
         DeclareLaunchArgument('num_robots', default_value='2', description='Number of robots (1-4)'),
+        DeclareLaunchArgument('map_profile', default_value='room', description='Map profile: room or small'),
+        DeclareLaunchArgument('world', default_value='', description='Optional override path to Gazebo world SDF'),
         DeclareLaunchArgument('use_composition', default_value='False', description='Use composed Nav2 containers'),
         DeclareLaunchArgument('use_sim_time', default_value='true', description='Use Gazebo simulation clock'),
         DeclareLaunchArgument('gui', default_value='true', description='Launch Gazebo client GUI'),
         DeclareLaunchArgument('rviz', default_value='true', description='Launch RViz2 visualization'),
         DeclareLaunchArgument('visualize_lidar', default_value='false', description='Visualize LiDAR rays in Gazebo'),
-        DeclareLaunchArgument('map', default_value=default_map, description='Path to global map yaml'),
+        DeclareLaunchArgument('map', default_value='', description='Optional override path to global map yaml'),
         DeclareLaunchArgument('autostart', default_value='true', description='Autostart Nav2 lifecycle nodes'),
         OpaqueFunction(function=_launch_setup),
     ])

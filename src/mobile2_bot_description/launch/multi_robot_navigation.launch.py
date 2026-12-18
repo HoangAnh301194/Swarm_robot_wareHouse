@@ -99,6 +99,7 @@ def _launch_setup(context, *args, **kwargs):
     nav2_launch_dir = os.path.join(get_package_share_directory('nav2_bringup'), 'launch')
 
     num_robots = int(LaunchConfiguration('num_robots').perform(context))
+    map_profile = LaunchConfiguration('map_profile').perform(context)
     use_composition = LaunchConfiguration('use_composition').perform(context)
     use_sim_time = LaunchConfiguration('use_sim_time')
     autostart = LaunchConfiguration('autostart')
@@ -137,7 +138,7 @@ def _launch_setup(context, *args, **kwargs):
         ]),
     ]
 
-    for idx, (name, x, y, yaw) in enumerate(get_fleet(num_robots)):
+    for idx, (name, x, y, yaw) in enumerate(get_fleet(num_robots, map_profile)):
         params_path = generate_nav2_params_file(template_yaml, name, x, y, yaw)
         actions.extend(
             _make_robot_nav_actions(
@@ -156,6 +157,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('num_robots', default_value='2', description='Number of robots (1-4)'),
+        DeclareLaunchArgument('map_profile', default_value='room', description='Fleet profile: room or small'),
         DeclareLaunchArgument('use_composition', default_value='False', description='Use composed Nav2 container per robot'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('autostart', default_value='true'),

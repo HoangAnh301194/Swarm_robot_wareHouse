@@ -23,7 +23,8 @@ def generate_launch_description():
     )
 
     pkg_share = FindPackageShare('mobile2_bot_description')
-    world_file = PathJoinSubstitution([pkg_share, 'worlds', 'room.sdf'])
+    default_world = PathJoinSubstitution([pkg_share, 'worlds', 'room.sdf'])
+    world_file = LaunchConfiguration('world')
     dbg_world = LogInfo(msg=['[DEBUG] World SDF: ', world_file])
     dbg_model_path = LogInfo(msg=['[DEBUG] GAZEBO_MODEL_PATH: ', gazebo_model_path])
 
@@ -42,6 +43,11 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'world',
+            default_value=default_world,
+            description='Full path to Gazebo world SDF file'
+        ),
         DeclareLaunchArgument(
             'use_sim_time',
             default_value='true',

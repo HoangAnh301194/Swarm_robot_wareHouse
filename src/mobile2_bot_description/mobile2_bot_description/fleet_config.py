@@ -19,10 +19,29 @@ DEFAULT_DOCKS = {
     'robot4': (4.30, 8.80, 0.0, 0.35),
 }
 
+SMALL_FLEET = [
+    ('robot1', 1.0, 1.0, 0.0),
+    ('robot2', 4.8, 5.0, 0.0),
+    ('robot3', 1.0, 5.2, 0.0),
+    ('robot4', 5.0, 1.0, 0.0),
+]
 
-def get_fleet(num_robots):
-    count = max(1, min(int(num_robots), len(DEFAULT_FLEET)))
-    return DEFAULT_FLEET[:count]
+SMALL_DOCKS = {
+    'robot1': (0.60, 0.60, 0.0, 0.35),
+    'robot2': (5.40, 5.40, 0.0, 0.35),
+    'robot3': (1.00, 5.20, 0.0, 0.35),
+    'robot4': (5.00, 1.00, 0.0, 0.35),
+}
+
+
+def get_fleet(num_robots, map_profile='room'):
+    src = SMALL_FLEET if map_profile == 'small' else DEFAULT_FLEET
+    count = max(1, min(int(num_robots), len(src)))
+    return src[:count]
+
+
+def get_docks(map_profile='room'):
+    return SMALL_DOCKS if map_profile == 'small' else DEFAULT_DOCKS
 
 
 def generate_nav2_params_file(template_yaml_path, robot_name, init_x, init_y, init_yaw=0.0):
