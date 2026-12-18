@@ -182,15 +182,10 @@ class Agent(Node):
             return
         now = self.get_clock().now().nanoseconds / 1e9
         now_mono = time.monotonic()
-        # Action watchdogs (E3): acceptance timeout (5s), execution timeout (120s sim), cancel timeout (5s)
+        # Action watchdogs (E3 / E3.1): acceptance timeout (5s), execution timeout (120s sim), cancel timeout (5s)
         if self.action_state == 'SENDING_GOAL' and now_mono > self.accept_deadline:
-            self.get_logger().warn(
-                f'[{self.robot}] round={self.current_task[0] if self.current_task else -1} '
-                f'strip={self.current_task[1] if self.current_task else -1} '
-                f'wp={self.current_wp} status=ACCEPT_TIMEOUT -> RECOVERY_REQUIRED')
             self._action_gen += 1
-            self.action_state = 'RECOVERY_REQUIRED'
-            self.done('ACCEPT_TIMEOUT')
+            self._enter_recovery('ACCEPT_TIMEOUT')
         elif self.action_state == 'EXECUTING' and self.goal is not None and now > self.deadline:
             self.action_state = 'CANCELING'
             self.canceling = True
@@ -202,13 +197,8 @@ class Agent(Node):
                 f'wp={self.current_wp} status=TIMEOUT_CANCELING')
             self.goal.cancel_goal_async()
         elif self.action_state == 'CANCELING' and now_mono > self.cancel_deadline:
-            self.get_logger().warn(
-                f'[{self.robot}] round={self.current_task[0] if self.current_task else -1} '
-                f'strip={self.current_task[1] if self.current_task else -1} '
-                f'wp={self.current_wp} status=CANCEL_TIMEOUT -> RECOVERY_REQUIRED')
             self._action_gen += 1
-            self.action_state = 'RECOVERY_REQUIRED'
-            self.done('CANCEL_TIMEOUT')
+            self._enter_recovery('CANCEL_TIMEOUT')
         try:
             tf = self.tf.lookup_transform('map', self.robot + 'base_link', Time())
             t = tf.transform.translation
@@ -233,6 +223,11 @@ class Agent(Node):
             self.get_logger().info(
                 f'Waiting for Nav2 readiness ({self.robot}): lifecycle={not_ready}, '
                 f'action_ready={self.nav.server_is_ready()}',
+                throttle_duration_sec=5.)
+            return
+        if self.action_state == 'RECOVERY_REQUIRED':
+            self.get_logger().warn(
+                f'[{self.robot}] in RECOVERY_REQUIRED; blocking auction and new goals',
                 throttle_duration_sec=5.)
             return
         if self.busy:
@@ -283,14 +278,36 @@ class Agent(Node):
         self.cancel_reason = None
         self.nav.send_goal_async(request).add_done_callback(lambda f, g=gen: self.accepted(f, g))
 
+    def _enter_recovery(self, reason):
+        r_idx = self.current_task[0] if self.current_task else -1
+        t_id = self.current_task[1] if self.current_task else -1
+        self.get_logger().warn(
+            f'[{self.robot}] round={r_idx} strip={t_id} wp={self.current_wp} '
+            f'status={reason} -> RECOVERY_REQUIRED')
+        self.action_state = 'RECOVERY_REQUIRED'
+        self.busy = True
+        self.canceling = False
+        self.cancel_reason = None
+        self.queue.clear()
+        self.goal = None
+
     def accepted(self, future, gen=None):
         if gen is not None and gen != self._action_gen:
+            try:
+                late_goal = future.result()
+                if late_goal is not None and late_goal.accepted:
+                    self.get_logger().warn(
+                        f'[{self.robot}] late goal acceptance for stale gen={gen}, canceling')
+                    late_goal.cancel_goal_async()
+            except Exception:
+                pass
             return
         try:
             self.goal = future.result()
         except Exception as exc:
-            self.get_logger().warn(f'[{self.robot}] send_goal_async failed: {exc}')
-            self.done('REJECTED')
+            self.get_logger().warn(f'[{self.robot}] send_goal_async comm error: {exc}')
+            self._action_gen += 1
+            self._enter_recovery('COMM_ERROR')
             return
         if self.goal is None or not self.goal.accepted:
             self.done('REJECTED')
@@ -305,8 +322,9 @@ class Agent(Node):
         try:
             status = future.result().status
         except Exception as exc:
-            self.get_logger().warn(f'[{self.robot}] get_result_async failed: {exc}')
-            self.done('ABORTED')
+            self.get_logger().warn(f'[{self.robot}] get_result_async comm error: {exc}')
+            self._action_gen += 1
+            self._enter_recovery('COMM_ERROR')
             return
         if status == GoalStatus.STATUS_SUCCEEDED:
             label = 'SUCCEEDED'

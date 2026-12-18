@@ -133,30 +133,69 @@ class TestSwarmLifecycle(unittest.TestCase):
     def test_e3_acceptance_timeout_and_stale_callback(self):
         node = self._make_agent()
         try:
+            from geometry_msgs.msg import TransformStamped
+            from unittest.mock import Mock
             from mobile2_bot_coverage.swarm_core import Floor
-            node.floor = Floor([0] * 100, 10, 0.5, (0.0, 0.0))
-            node.queue = [55]
+            node.floor = Floor([0] * 400, 20, 0.05, (0.0, 0.0))
+            node.tf = Mock()
+            node.tf.lookup_transform.return_value = TransformStamped()
+            node.lifecycle_states = dict.fromkeys(node._lifecycle_nodes, 'active')
+            node.lifecycle_updated_at = dict.fromkeys(node._lifecycle_nodes, time.monotonic())
+            node.queue = [105]
             node.send((0.5, 0.5))
             self.assertTrue(node.busy)
             self.assertEqual(node.action_state, 'SENDING_GOAL')
             sent_gen = node._action_gen
 
-            # Simulate acceptance timeout > 5s
+            # Simulate acceptance timeout > 5s with healthy TF & Nav2
             node.accept_deadline = time.monotonic() - 0.1
-            # Bypass TF lookup by calling watchdog condition directly via tick? Let's test watchdog:
-            # Instead set nav2_ready and call tick with mocked tf or check watchdog block:
-            # Let's resolve accepted with exception first? No, test timeout path:
             node.tick()
-            self.assertFalse(node.busy)
-            self.assertEqual(node.action_state, 'IDLE')
+            self.assertTrue(node.busy)
+            self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
             self.assertEqual(node.queue, [])
 
-            # Stale accepted callback from old generation must be ignored
+            # Subsequent tick must NOT send new goals or join auction
+            sent_before = len(node.nav.futures)
+            node.tick()
+            self.assertEqual(len(node.nav.futures), sent_before)
+            self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
+
+            # Late acceptance for stale generation must cancel the late goal
+            late_goal = Mock(accepted=True)
+            node.nav.futures[-1].resolve(late_goal)
+            late_goal.cancel_goal_async.assert_called_once()
+        finally:
+            node.destroy_node()
+
+    def test_e3_1_cancel_timeout_and_comm_error(self):
+        node = self._make_agent()
+        try:
+            from geometry_msgs.msg import TransformStamped
+            from unittest.mock import Mock
+            from mobile2_bot_coverage.swarm_core import Floor
+            node.floor = Floor([0] * 400, 20, 0.05, (0.0, 0.0))
+            node.tf = Mock()
+            node.tf.lookup_transform.return_value = TransformStamped()
+            node.lifecycle_states = dict.fromkeys(node._lifecycle_nodes, 'active')
+            node.lifecycle_updated_at = dict.fromkeys(node._lifecycle_nodes, time.monotonic())
+
+            # Cancel timeout must hold RECOVERY_REQUIRED
+            node.action_state = 'CANCELING'
             node.busy = True
-            node.action_state = 'SENDING_GOAL'
-            node._action_gen += 1
-            node.accepted(node.nav.futures[-1], gen=sent_gen)
-            self.assertEqual(node.action_state, 'SENDING_GOAL')
+            node.canceling = True
+            node.cancel_deadline = time.monotonic() - 0.1
+            node.tick()
+            self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
+            self.assertTrue(node.busy)
+
+            # Comm exception on send_goal_async -> RECOVERY_REQUIRED
+            node.action_state = 'IDLE'
+            node.busy = False
+            node.queue = [105]
+            node.send((0.5, 0.5))
+            node.nav.futures[-1].resolve(exc=RuntimeError('dds error'))
+            self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
+            self.assertTrue(node.busy)
         finally:
             node.destroy_node()
 
