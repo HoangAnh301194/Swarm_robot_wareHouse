@@ -1,3 +1,8 @@
+# Warehouse swarm — distributed branch
+
+See [Distributed demo and test results](docs/DISTRIBUTED.md) for the new peer-to-peer mode.
+The original centralized demo remains the default. The notes below describe the historical baseline.
+
 # Intelligent Multi-Robot Coverage System using ROS 2 Nav2
 
 ## Autonomous Coverage, Intelligent Task Dispatching, and Scalable Multi-Robot Navigation
@@ -310,3 +315,4 @@ Future Extensions
 
 Anurag Pandey
 Robotics Engineer
+

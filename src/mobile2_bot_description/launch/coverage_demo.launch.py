@@ -1,4 +1,5 @@
 import os
+import uuid
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction, SetEnvironmentVariable, TimerAction
@@ -60,6 +61,51 @@ def _launch_setup(context, *args, **kwargs):
     spawn_delay = 9.0 if num_robots <= 2 else float(num_robots * 2.5 + 2.0)
 
     cyclone_uri = f"file://{os.path.join(pkg_share, 'config', 'cyclonedds_local.xml')}"
+    mode = LaunchConfiguration('coordination_mode').perform(context)
+    if mode == 'distributed':
+        if num_robots != len(robot_names):
+            raise ValueError('Distributed mode supports 1-4 initial robots')
+        session = 'mission_' + uuid.uuid4().hex
+        coordination = TimerAction(
+            period=spawn_delay + 3.0,
+            actions=[
+                Node(
+                    package='mobile2_bot_coverage', executable='swarm_agent',
+                    namespace=name, name='swarm_agent', output='screen',
+                    remappings=[('tf', '/tf'), ('tf_static', '/tf_static')],
+                    parameters=[{'robot': name, 'robots': robot_names,
+                                 'session': session, 'use_sim_time': use_sim_time_bool}],
+                ) for name in robot_names
+            ],
+        )
+    else:
+        coordination = TimerAction(
+            period=spawn_delay + 3.0,
+            actions=[
+                LogInfo(msg=f'=== Starting Swarm Coverage Dispatcher ({robot_names}) ==='),
+                Node(
+                    package='mobile2_bot_coverage',
+                    executable='coverage_dispatcher',
+                    name='multi_robot_dispatcher',
+                    output='screen',
+                    parameters=[{'use_sim_time': use_sim_time_bool, 'robots': robot_names, 'map_profile': map_profile}],
+                ),
+                Node(
+                    package='mobile2_bot_coverage',
+                    executable='dynamic_robot_spawner',
+                    name='dynamic_robot_spawner',
+                    output='screen',
+                    parameters=[{
+                        'use_sim_time': use_sim_time_bool,
+                        'initial_num_robots': num_robots,
+                        'max_robots': 6,
+                        'visualize_lidar': ParameterValue(visualize_lidar, value_type=bool),
+                        'use_composition': ParameterValue(use_composition, value_type=bool),
+                    }],
+                ),
+            ],
+        )
+
     return [
         SetEnvironmentVariable('RMW_IMPLEMENTATION', 'rmw_cyclonedds_cpp'),
         SetEnvironmentVariable('CYCLONEDDS_URI', cyclone_uri),
@@ -99,32 +145,7 @@ def _launch_setup(context, *args, **kwargs):
                 ),
             ],
         ),
-        TimerAction(
-            period=spawn_delay + 3.0,
-            actions=[
-                LogInfo(msg=f'=== Starting Swarm Coverage Dispatcher ({robot_names}) ==='),
-                Node(
-                    package='mobile2_bot_coverage',
-                    executable='coverage_dispatcher',
-                    name='multi_robot_dispatcher',
-                    output='screen',
-                    parameters=[{'use_sim_time': use_sim_time_bool, 'robots': robot_names, 'map_profile': map_profile}],
-                ),
-                Node(
-                    package='mobile2_bot_coverage',
-                    executable='dynamic_robot_spawner',
-                    name='dynamic_robot_spawner',
-                    output='screen',
-                    parameters=[{
-                        'use_sim_time': use_sim_time_bool,
-                        'initial_num_robots': num_robots,
-                        'max_robots': 6,
-                        'visualize_lidar': ParameterValue(visualize_lidar, value_type=bool),
-                        'use_composition': ParameterValue(use_composition, value_type=bool),
-                    }],
-                ),
-            ],
-        ),
+        coordination,
         TimerAction(
             period=spawn_delay + 4.0 + num_robots * 4.5,
             actions=[
@@ -151,6 +172,8 @@ def _launch_setup(context, *args, **kwargs):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument('coordination_mode', default_value='centralized',
+                              choices=['centralized', 'distributed']),
         DeclareLaunchArgument('num_robots', default_value='2', description='Number of robots (1-4)'),
         DeclareLaunchArgument('map_profile', default_value='room', description='Map profile: room or small'),
         DeclareLaunchArgument('world', default_value='', description='Optional override path to Gazebo world SDF'),
