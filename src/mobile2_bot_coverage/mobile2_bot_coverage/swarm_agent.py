@@ -327,7 +327,12 @@ class Agent(Node):
             return
         self.action_state = 'EXECUTING'
         self.deadline = self.get_clock().now().nanoseconds / 1e9 + 120.
-        self.goal.get_result_async().add_done_callback(lambda f, g=gen: self.result(f, g))
+        try:
+            self.goal.get_result_async().add_done_callback(lambda f, g=gen: self.result(f, g))
+        except Exception as exc:
+            self.get_logger().warn(f'[{self.robot}] get_result_async sync comm error: {exc}')
+            self._action_gen += 1
+            self._enter_recovery('COMM_ERROR')
 
     def result(self, future, gen=None):
         if gen is not None and gen != self._action_gen:

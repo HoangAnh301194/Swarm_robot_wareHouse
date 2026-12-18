@@ -1,4 +1,4 @@
-"""Pure Python quorum-based reservation table with GrantRecord verification, lease, quarantine, and persistence."""
+"""Pure Python quorum-based reservation table with GrantRecord provenance, lease, quarantine, and persistence."""
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
@@ -44,6 +44,8 @@ class ReservationTable:
         stale_timeout: float = 6.0,
         clearance: float = 0.65,
         is_restart: bool = False,
+        local_robot_id: str | None = None,
+        local_boot_id: str | None = None,
     ):
         self.roster = frozenset(roster)
         self.quorum = len(self.roster) // 2 + 1
@@ -53,17 +55,17 @@ class ReservationTable:
         self.claim_timeout = float(claim_timeout)
         self.stale_timeout = float(stale_timeout)
         self.clearance = float(clearance)
+        self.local_robot_id = local_robot_id
+        self.local_boot_id = local_boot_id
 
         self.reservations: dict[ClaimKey, Reservation] = {}
         self.closed_keys: dict[ClaimKey, str] = {}
         self.seen_events: set[str] = set()
         self.failures: dict[int, int] = {}
         self.quarantined_tasks: set[int] = set()
-        self.voted_for_local: dict[ClaimKey, str] = {}
+        self.issued_grants: dict[ClaimKey, GrantRecord] = {}
+        self.received_grants: dict[ClaimKey, dict[str, GrantRecord]] = {}
         self.reconciled: bool = not bool(is_restart)
-
-    def complete_reconciliation(self) -> None:
-        self.reconciled = True
 
     def active_entries(self) -> list[Reservation]:
         return [
@@ -185,10 +187,30 @@ class ReservationTable:
         )
         res.voters.add(voter)
         res.grant_records[voter] = rec
-        self.voted_for_local[key] = digest
+        self.issued_grants[key] = rec
+        self.received_grants.setdefault(key, {})[voter] = rec
         return True, rec
 
-    def commit(
+    def record_received_grant(self, sender: str, sender_boot_id: str, rec: GrantRecord) -> bool:
+        """Store a GRANT only when envelope provenance matches the GrantRecord."""
+        if not self.reconciled:
+            return False
+        if not isinstance(rec, GrantRecord):
+            return False
+        if sender not in self.roster or sender != rec.voter or sender_boot_id != rec.voter_boot_id:
+            return False
+        if rec.key in self.closed_keys:
+            return False
+        res = self.reservations.get(rec.key)
+        if res is not None and res.digest != rec.claim_digest:
+            return False
+        self.received_grants.setdefault(rec.key, {})[sender] = rec
+        if res is not None and res.state in (ReservationState.PROPOSING, ReservationState.GRANTED):
+            res.grant_records[sender] = rec
+            res.voters.add(sender)
+        return True
+
+    def observe_commit(
         self,
         key: ClaimKey,
         task_id: int,
@@ -197,6 +219,8 @@ class ReservationTable:
         grants: list[GrantRecord] | tuple[GrantRecord, ...],
         now: float,
     ) -> bool:
+        if not self.reconciled:
+            return False
         if key in self.closed_keys:
             return False
         digest = compute_claim_digest(self.session, self.map_key, key, task_id, start, end)
@@ -221,12 +245,10 @@ class ReservationTable:
             if res.digest != digest:
                 return False
             if res.state in (ReservationState.COMMITTED, ReservationState.EXECUTING):
-                # Idempotent: preserve EXECUTING without downgrading to COMMITTED
                 res.grant_records.update(verified)
                 res.voters.update(verified.keys())
                 return True
 
-        # Verify no other committed/executing/quarantined reservation conflicts
         for other in self.active_entries():
             if other.key == key:
                 continue
@@ -262,7 +284,61 @@ class ReservationTable:
             res.last_renewed = float(now)
         return True
 
-    def start_executing(self, key: ClaimKey, now: float) -> bool:
+    def commit(
+        self,
+        key: ClaimKey,
+        task_id: int,
+        start: int,
+        end: int,
+        grants: list[GrantRecord] | tuple[GrantRecord, ...],
+        now: float,
+    ) -> bool:
+        return self.observe_commit(key, task_id, start, end, grants, now)
+
+    def authorize_local_execution(
+        self,
+        key: ClaimKey,
+        now: float,
+        local_robot_id: str | None = None,
+        local_boot_id: str | None = None,
+    ) -> bool:
+        if not self.reconciled:
+            return False
+        rid = local_robot_id if local_robot_id is not None else self.local_robot_id
+        bid = local_boot_id if local_boot_id is not None else self.local_boot_id
+        if rid is not None and key.owner != rid:
+            return False
+        if bid is not None and key.boot_id != bid:
+            return False
+        res = self.reservations.get(key)
+        if res is None or res.state != ReservationState.COMMITTED:
+            return False
+        recv = self.received_grants.get(key, {})
+        valid_recv = {
+            v: g for v, g in recv.items()
+            if g.key == key and g.task_id == res.task_id and g.claim_digest == res.digest
+        }
+        if len(valid_recv) < self.quorum:
+            return False
+        res.state = ReservationState.EXECUTING
+        res.last_renewed = float(now)
+        return True
+
+    def start_executing(
+        self,
+        key: ClaimKey,
+        now: float,
+        local_robot_id: str | None = None,
+        local_boot_id: str | None = None,
+    ) -> bool:
+        if not self.reconciled:
+            return False
+        rid = local_robot_id if local_robot_id is not None else self.local_robot_id
+        bid = local_boot_id if local_boot_id is not None else self.local_boot_id
+        if rid is not None and key.owner != rid:
+            return False
+        if bid is not None and key.boot_id != bid:
+            return False
         res = self.reservations.get(key)
         if res is None or res.state != ReservationState.COMMITTED:
             return False
@@ -293,10 +369,10 @@ class ReservationTable:
         key: ClaimKey,
         outcome: str,
         now: float,
+        sender: str,
         event_id: str | None = None,
-        sender: str | None = None,
     ) -> bool:
-        if sender is not None and sender != key.owner:
+        if not sender or sender != key.owner:
             return False
         if event_id is not None:
             if event_id in self.seen_events:
@@ -311,7 +387,8 @@ class ReservationTable:
         res.state = ReservationState.RELEASED
         res.last_renewed = float(now)
         self.closed_keys[key] = outcome
-        self.voted_for_local.pop(key, None)
+        self.issued_grants.pop(key, None)
+        self.received_grants.pop(key, None)
         self._recompute_quarantined_tasks()
         if outcome == 'FAILED':
             self.failures[res.task_id] = self.failures.get(res.task_id, 0) + 1
@@ -333,7 +410,8 @@ class ReservationTable:
                 if not res.grant_records:
                     res.state = ReservationState.RELEASED
                     self.closed_keys[key] = 'WITHDRAWN'
-                    self.voted_for_local.pop(key, None)
+                    self.issued_grants.pop(key, None)
+                    self.received_grants.pop(key, None)
                     actions.append((key, 'WITHDRAWN'))
                 else:
                     res.state = ReservationState.QUARANTINED
@@ -388,7 +466,7 @@ class ReservationTable:
             'seen_events': sorted(self.seen_events),
             'failures': dict(self.failures),
             'quarantined_tasks': sorted(self.quarantined_tasks),
-            'voted_for_local': [{'key': k.to_dict(), 'digest': v} for k, v in self.voted_for_local.items()],
+            'issued_grants': [g.to_dict() for g in self.issued_grants.values()],
         }
 
     def restore(self, snap: dict[str, Any]) -> bool:
@@ -402,6 +480,7 @@ class ReservationTable:
         ):
             return False
         self.reservations.clear()
+        self.received_grants.clear()
         for item in snap['reservations']:
             k = ClaimKey.from_dict(item['key'])
             recs = {g['voter']: GrantRecord.from_dict(g) for g in item.get('grant_records', [])}
@@ -418,10 +497,15 @@ class ReservationTable:
                 created_at=float(item['created_at']),
                 digest=str(item['digest']),
             )
+            if recs:
+                self.received_grants[k] = dict(recs)
         self.closed_keys = {ClaimKey.from_dict(x['key']): x['outcome'] for x in snap['closed_keys']}
         self.seen_events = set(snap['seen_events'])
         self.failures = {int(k): int(v) for k, v in snap['failures'].items()}
         self._recompute_quarantined_tasks()
-        self.voted_for_local = {ClaimKey.from_dict(x['key']): x['digest'] for x in snap['voted_for_local']}
+        self.issued_grants = {
+            GrantRecord.from_dict(g).key: GrantRecord.from_dict(g)
+            for g in snap.get('issued_grants', [])
+        }
         self.reconciled = True
         return True

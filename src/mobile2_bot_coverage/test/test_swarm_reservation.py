@@ -234,8 +234,59 @@ class TestSwarmReservation(unittest.TestCase):
         p = {'xy': [1.0, 1.0], 'state': 'IDLE', 'nav_ready': True, 'task_id': None}
         self.assertTrue(tracker.update_status('robot1', 'boot1', 5, p, 1.0))
         self.assertTrue(tracker.update_status('robot1', 'boot2', 0, p, 2.0))
-        # Delayed packet from boot1 must be rejected
         self.assertFalse(tracker.update_status('robot1', 'boot1', 6, p, 3.0))
+
+    def test_r21_restart_cannot_replay_old_commit_or_execute(self):
+        """BUG-014: Restarted replica with reconciled=False must reject old COMMIT and execution."""
+        tbl_restarted = self._tbl(is_restart=True)
+        k_old = ClaimKey('robot1', 'boot_old', 1, 'c1')
+        g1 = GrantRecord('robot1', 'boot_old', k_old, self.t0[0],
+                         tbl_restarted.request(k_old, *self.t0, now=0.0) or
+                         __import__('mobile2_bot_coverage.swarm_protocol', fromlist=['compute_claim_digest']).compute_claim_digest('s1', 'm1', k_old, *self.t0))
+        from mobile2_bot_coverage.swarm_protocol import compute_claim_digest
+        dig = compute_claim_digest('s1', 'm1', k_old, *self.t0)
+        g1 = GrantRecord('robot1', 'boot_old', k_old, self.t0[0], dig)
+        g2 = GrantRecord('robot2', 'boot_r2', k_old, self.t0[0], dig)
+        self.assertFalse(tbl_restarted.commit(k_old, *self.t0, [g1, g2], now=7.7))
+        self.assertFalse(tbl_restarted.start_executing(k_old, now=7.7))
+
+    def test_r22_authorize_local_execution_requires_boot_id_and_received_grants(self):
+        """BUG-006 / BUG-014: Only owner + current boot_id + verified received_grants may execute."""
+        tbl = ReservationTable(
+            self.roster, self.floor, session='s1', map_key='m1',
+            local_robot_id='robot1', local_boot_id='boot_new',
+        )
+        k_old_boot = ClaimKey('robot1', 'boot_old', 1, 'c1')
+        g1 = self._grant(tbl, k_old_boot, self.t0, 'robot1', 0.0)
+        g2 = self._grant(tbl, k_old_boot, self.t0, 'robot2', 0.0)
+        self.assertTrue(tbl.observe_commit(k_old_boot, *self.t0, [g1, g2], now=0.1))
+        # Wrong boot_id cannot authorize local execution
+        self.assertFalse(tbl.authorize_local_execution(k_old_boot, now=0.2))
+
+        # Current boot_id without received_grants cannot execute either
+        t_far = (len(self.floor.tasks) - 1, *self.floor.tasks[-1])
+        k_cur = ClaimKey('robot1', 'boot_new', 1, 'c2')
+        from mobile2_bot_coverage.swarm_protocol import compute_claim_digest
+        dig = compute_claim_digest('s1', 'm1', k_cur, *t_far)
+        g_forged1 = GrantRecord('robot1', 'boot_new', k_cur, t_far[0], dig)
+        g_forged2 = GrantRecord('robot2', 'boot_r2', k_cur, t_far[0], dig)
+        self.assertTrue(tbl.observe_commit(k_cur, *t_far, [g_forged1, g_forged2], now=0.3))
+        self.assertFalse(tbl.authorize_local_execution(k_cur, now=0.4))
+        # Record real provenance grants -> now authorized
+        self.assertTrue(tbl.record_received_grant('robot1', 'boot_new', g_forged1))
+        self.assertTrue(tbl.record_received_grant('robot2', 'boot_r2', g_forged2))
+        self.assertTrue(tbl.authorize_local_execution(k_cur, now=0.5))
+
+    def test_r23_mandatory_sender_on_release(self):
+        """BUG-007: Empty or mismatched sender cannot release."""
+        tbl = self._tbl()
+        k1 = ClaimKey('robot1', 'b1', 1, 'c1')
+        g1 = self._grant(tbl, k1, self.t0, 'robot1', 0.0)
+        g2 = self._grant(tbl, k1, self.t0, 'robot2', 0.0)
+        tbl.commit(k1, *self.t0, [g1, g2], now=0.1)
+        self.assertFalse(tbl.release(k1, 'COMPLETED', now=1.0, sender='', event_id='e_empty'))
+        self.assertFalse(tbl.release(k1, 'COMPLETED', now=1.0, sender='robot2', event_id='e_other'))
+        self.assertTrue(tbl.release(k1, 'COMPLETED', now=1.0, sender='robot1', event_id='e_ok'))
 
 
 if __name__ == '__main__':

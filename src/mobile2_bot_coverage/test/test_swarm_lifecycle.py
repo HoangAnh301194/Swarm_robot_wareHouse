@@ -215,6 +215,18 @@ class TestSwarmLifecycle(unittest.TestCase):
             node.send((0.5, 0.5))
             self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
             self.assertTrue(node.busy)
+
+            # BUG-015: synchronous get_result_async exception -> RECOVERY_REQUIRED
+            node.action_state = 'SENDING_GOAL'
+            node.busy = True
+            node._action_gen += 1
+            bad_goal = Mock(accepted=True)
+            bad_goal.get_result_async.side_effect = RuntimeError('sync result error')
+            goal_fut = Mock()
+            goal_fut.result.return_value = bad_goal
+            node.accepted(goal_fut, gen=node._action_gen)
+            self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
+            self.assertTrue(node.busy)
         finally:
             node.destroy_node()
 

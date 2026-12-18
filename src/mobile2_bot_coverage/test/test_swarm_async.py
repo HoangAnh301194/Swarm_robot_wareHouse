@@ -84,19 +84,62 @@ class TestSwarmAsync(unittest.TestCase):
         tbl.commit(k1, *t0, [g1, g2], now=1.0)
         self.assertTrue(tbl.has_incomplete_work())
 
+    def test_s05_recovery_quarantine_interoperability(self):
+        """Unknown Nav2 outcome holds RECOVERY_REQUIRED and task remains quarantined until verified stop."""
+        tbl = ReservationTable({'robot1', 'robot2'}, self.floor, local_robot_id='robot1', local_boot_id='b1')
+        t0 = (0, *self.floor.tasks[0])
+        k1 = ClaimKey('robot1', 'b1', 1, 'c1')
+        g1 = self._grant(tbl, k1, t0, 'robot1', 0.0)
+        g2 = self._grant(tbl, k1, t0, 'robot2', 0.0)
+        self.assertTrue(tbl.observe_commit(k1, *t0, [g1, g2], now=0.1))
+        self.assertTrue(tbl.authorize_local_execution(k1, now=0.2))
+        self.assertTrue(tbl.quarantine(k1, 'RECOVERY_REQUIRED', now=1.0))
+        self.assertIn(t0[0], tbl.quarantined_tasks)
+        self.assertTrue(tbl.has_incomplete_work())
+        # Another robot cannot re-claim while quarantined
+        k2 = ClaimKey('robot2', 'b2', 1, 'c2')
+        self.assertIsNone(tbl.request(k2, *t0, now=2.0))
+
     def test_s06_multi_replica_fault_injection_100_seeds(self):
-        """Independent ReservationTable per robot under message loss, delay, duplicate, reorder."""
+        """Independent ReservationTable per robot with event queue (delay, loss, duplicate, reorder)."""
+        import heapq
         for seed in range(100):
             rng = random.Random(seed)
             n_rob = (seed % 4) + 1
             roster = sorted(f'robot{i + 1}' for i in range(n_rob))
-            tables = {r: ReservationTable(roster, self.floor) for r in roster}
+            tables = {
+                r: ReservationTable(roster, self.floor, local_robot_id=r, local_boot_id=f'b_{r}')
+                for r in roster
+            }
             epochs = {r: 0 for r in roster}
             executing_by_robot = {r: None for r in roster}
+            ev_q = []  # (deliver_at, seq, target_robot, kind, payload)
+            seq = 0
             now = 0.0
+
+            def push_msg(delay, target, kind, payload):
+                nonlocal seq
+                if rng.random() < 0.20:  # 20% packet loss
+                    return
+                seq += 1
+                heapq.heappush(ev_q, (now + delay, seq, target, kind, payload))
+                if rng.random() < 0.20:  # 20% duplicate / reorder
+                    seq += 1
+                    heapq.heappush(ev_q, (now + delay + rng.uniform(0.01, 0.3), seq, target, kind, payload))
 
             for step in range(35):
                 now += rng.uniform(0.05, 0.4)
+                # Deliver queued network events due by `now`
+                while ev_q and ev_q[0][0] <= now:
+                    _, _, target, kind, payload = heapq.heappop(ev_q)
+                    tbl_t = tables[target]
+                    if kind == 'COMMIT':
+                        key, task, grants = payload
+                        tbl_t.observe_commit(key, *task, grants, now=now)
+                    elif kind == 'RELEASE':
+                        key, outcome, ev_id, sender = payload
+                        tbl_t.release(key, outcome, now=now, sender=sender, event_id=ev_id)
+
                 proposer = rng.choice(roster)
                 if executing_by_robot[proposer] is None:
                     tbl_p = tables[proposer]
@@ -111,41 +154,32 @@ class TestSwarmAsync(unittest.TestCase):
                         if tbl_p.request(key, *task, now=now) is not None:
                             grants = []
                             for voter in roster:
-                                # Simulate 20% message loss on CLAIM
                                 if voter != proposer and rng.random() < 0.20:
                                     continue
                                 ok, rec = tables[voter].grant(
                                     key, *task, voter, now=now, voter_boot_id=f'b_{voter}'
                                 )
-                                if ok:
+                                if ok and tbl_p.record_received_grant(voter, f'b_{voter}', rec):
                                     grants.append(rec)
-                            # Simulate duplicate grant delivery
-                            if grants and rng.random() < 0.3:
-                                grants.append(grants[0])
-                            if tbl_p.commit(key, *task, grants, now=now):
-                                tbl_p.start_executing(key, now=now)
-                                executing_by_robot[proposer] = (key, task)
-                                # Deliver COMMIT to peers with 25% packet loss
-                                for peer in roster:
-                                    if peer != proposer and rng.random() >= 0.25:
-                                        tables[peer].commit(key, *task, grants, now=now + rng.uniform(0.01, 0.1))
-                                        tables[peer].start_executing(key, now=now + 0.1)
+                            if tbl_p.observe_commit(key, *task, grants, now=now):
+                                if tbl_p.authorize_local_execution(key, now=now):
+                                    executing_by_robot[proposer] = (key, task)
+                                    for peer in roster:
+                                        if peer != proposer:
+                                            push_msg(rng.uniform(0.01, 0.35), peer, 'COMMIT', (key, task, grants))
 
-                # Random renewals & releases
                 for r in roster:
                     if executing_by_robot[r] is not None and rng.random() < 0.35:
                         key, _ = executing_by_robot[r]
                         outcome = rng.choice(['COMPLETED', 'FAILED'])
                         ev = f'rel_{seed}_{step}_{r}'
+                        tables[r].release(key, outcome, now=now, sender=r, event_id=ev)
                         for peer in roster:
-                            if peer == r or rng.random() >= 0.20:
-                                tables[peer].release(key, outcome, now=now, event_id=ev, sender=r)
+                            if peer != r:
+                                push_msg(rng.uniform(0.01, 0.35), peer, 'RELEASE', (key, outcome, ev, r))
                         executing_by_robot[r] = None
                     tables[r].expire(now=now)
 
-                # Global invariant across ALL independent robot replicas:
-                # No two robots may simultaneously execute same or conflicting strips,
-                # and every executing robot must have verified quorum!
                 active_exec = [
                     (r, k_t[0], k_t[1]) for r, k_t in executing_by_robot.items() if k_t is not None
                 ]
