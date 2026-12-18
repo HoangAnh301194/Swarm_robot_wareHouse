@@ -342,9 +342,9 @@ class MultiRobotDispatcher(Node):
             self.floor_indices = [i for i, v in enumerate(self.static_map_data) if v == 0]
             self.map_info = msg.info
             w, h = msg.info.width, msg.info.height
-            # Rounded body 0.44x0.36m (R_circ=0.252m); buf=6 (0.30m) hugs walls closely with spin clearance.
-            buf = 6
-            edge_r = 8
+            # Rounded body 0.44x0.36m (R_circ=0.252m, half_W=0.18m); buf=5 (0.25m center-to-wall -> ~7cm side gap).
+            buf = 5
+            edge_r = 7
             sdata = self.static_map_data
             mask = [False] * (w * h)
             edge_mask = [False] * (w * h)
@@ -514,7 +514,7 @@ class MultiRobotDispatcher(Node):
                         return target_idx
 
         # Stage 2: BFS to nearest reachable uncovered sweep-lane entry inside [y_lo, y_hi]
-        min_dist_sq = (0.35 / res) ** 2
+        min_dist_sq = (0.25 / res) ** 2
         queue = deque([start_idx])
         visited_bfs = {start_idx}
         iterations = 0
