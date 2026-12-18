@@ -1,139 +1,229 @@
 <?xml version="1.0" ?>
-<robot name="mobile2_bot"
-  xmlns:xacro="http://www.ros.org/wiki/xacro">
+<robot name="mobile2_bot" xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:arg name="prefix" default=""/>
-  <xacro:arg name="visualize_lidar" default="true"/>
+  <xacro:arg name="visualize_lidar" default="false"/>
+
+  <xacro:include filename="$(find mobile2_bot_description)/urdf/materials.xacro"/>
 
   <xacro:macro name="mobile2_bot" params="prefix">
+    <xacro:include filename="$(find mobile2_bot_description)/urdf/mobile2_bot.trans"/>
+    <xacro:include filename="$(find mobile2_bot_description)/urdf/mobile2_bot.gazebo"/>
 
-    <xacro:include filename="$(find mobile2_bot_description)/urdf/materials.xacro" />
-    <xacro:include filename="$(find mobile2_bot_description)/urdf/mobile2_bot.trans" />
-    <xacro:include filename="$(find mobile2_bot_description)/urdf/mobile2_bot.gazebo" />
+    <!-- Dimensions: 0.44m (L) x 0.36m (W), corner radius 0.08m, wheel radius 0.065m (axle at z=0) -->
+    <!-- Recessed wheels at y=+-0.135m (outer tire edge y=+-0.153m, top z=+0.065m fully inside z=+0.082m deck) -->
 
-    <!-- BASE LINK (3x scaled: 0.45m x 0.30m x 0.174m) -->
+    <!-- BASE LINK: Main Safety-Orange Body Shell + Full Collision Envelope -->
     <link name="${prefix}base_link">
       <inertial>
-        <origin xyz="0 0 0.0375" rpy="0 0 0"/>
-        <mass value="2.0"/>
-        <inertia ixx="0.0170" iyy="0.0360" izz="0.0490" ixy="0.0" iyz="0.0" ixz="0.0"/>
+        <origin xyz="0 0 0.01" rpy="0 0 0"/>
+        <mass value="3.5"/>
+        <inertia ixx="0.040" iyy="0.058" izz="0.092" ixy="0.0" iyz="0.0" ixz="0.0"/>
+      </inertial>
+
+      <!-- Upper sleek industrial orange shell (z in [+0.015, +0.082], encloses wheel top z=+0.065) -->
+      <visual><origin xyz="0 0 0.0485" rpy="0 0 0"/><geometry><box size="0.42 0.19 0.067"/></geometry><material name="amr_body_orange"/></visual>
+      <visual><origin xyz="0 0 0.0485" rpy="0 0 0"/><geometry><box size="0.27 0.34 0.067"/></geometry><material name="amr_body_orange"/></visual>
+      <visual><origin xyz="0.135  0.095 0.0485" rpy="0 0 0"/><geometry><cylinder radius="0.075" length="0.067"/></geometry><material name="amr_body_orange"/></visual>
+      <visual><origin xyz="0.135 -0.095 0.0485" rpy="0 0 0"/><geometry><cylinder radius="0.075" length="0.067"/></geometry><material name="amr_body_orange"/></visual>
+      <visual><origin xyz="-0.135  0.095 0.0485" rpy="0 0 0"/><geometry><cylinder radius="0.075" length="0.067"/></geometry><material name="amr_body_orange"/></visual>
+      <visual><origin xyz="-0.135 -0.095 0.0485" rpy="0 0 0"/><geometry><cylinder radius="0.075" length="0.067"/></geometry><material name="amr_body_orange"/></visual>
+
+      <!-- Rounded collision geometry matching exact outer envelope (2cm ground clearance, z in [-0.045, +0.082]) -->
+      <collision><origin xyz="0 0 0.0185" rpy="0 0 0"/><geometry><box size="0.44 0.20 0.127"/></geometry></collision>
+      <collision><origin xyz="0 0 0.0185" rpy="0 0 0"/><geometry><box size="0.28 0.36 0.127"/></geometry></collision>
+      <collision><origin xyz="0.14  0.10 0.0185" rpy="0 0 0"/><geometry><cylinder radius="0.08" length="0.127"/></geometry></collision>
+      <collision><origin xyz="0.14 -0.10 0.0185" rpy="0 0 0"/><geometry><cylinder radius="0.08" length="0.127"/></geometry></collision>
+      <collision><origin xyz="-0.14  0.10 0.0185" rpy="0 0 0"/><geometry><cylinder radius="0.08" length="0.127"/></geometry></collision>
+      <collision><origin xyz="-0.14 -0.10 0.0185" rpy="0 0 0"/><geometry><cylinder radius="0.08" length="0.127"/></geometry></collision>
+    </link>
+
+    <!-- LOWER BUMPER SKIRT (Matte Charcoal, z in [-0.045, +0.015] -> 2cm floor clearance) -->
+    <link name="${prefix}bumper_skirt">
+      <inertial>
+        <origin xyz="0 0 -0.015" rpy="0 0 0"/>
+        <mass value="0.05"/>
+        <inertia ixx="0.0002" iyy="0.0003" izz="0.0004" ixy="0" iyz="0" ixz="0"/>
+      </inertial>
+      <visual><origin xyz="0 0 -0.015" rpy="0 0 0"/><geometry><box size="0.44 0.20 0.060"/></geometry><material name="amr_chassis_dark"/></visual>
+      <visual><origin xyz="0 0 -0.015" rpy="0 0 0"/><geometry><box size="0.28 0.36 0.060"/></geometry><material name="amr_chassis_dark"/></visual>
+      <visual><origin xyz="0.14  0.10 -0.015" rpy="0 0 0"/><geometry><cylinder radius="0.08" length="0.060"/></geometry><material name="amr_chassis_dark"/></visual>
+      <visual><origin xyz="0.14 -0.10 -0.015" rpy="0 0 0"/><geometry><cylinder radius="0.08" length="0.060"/></geometry><material name="amr_chassis_dark"/></visual>
+      <visual><origin xyz="-0.14  0.10 -0.015" rpy="0 0 0"/><geometry><cylinder radius="0.08" length="0.060"/></geometry><material name="amr_chassis_dark"/></visual>
+      <visual><origin xyz="-0.14 -0.10 -0.015" rpy="0 0 0"/><geometry><cylinder radius="0.08" length="0.060"/></geometry><material name="amr_chassis_dark"/></visual>
+    </link>
+
+    <!-- TOP WHITE SERVICE DECK PAD -->
+    <link name="${prefix}cargo_deck">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="0.02"/>
+        <inertia ixx="0.00005" iyy="0.00005" izz="0.00008" ixy="0" iyz="0" ixz="0"/>
       </inertial>
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
-        <geometry>
-          <mesh filename="package://mobile2_bot_description/meshes/base_link.stl" scale="0.003 0.003 0.003"/>
-        </geometry>
-        <material name="mobile2_bot_silver"/>
+        <geometry><box size="0.20 0.20 0.006"/></geometry>
+        <material name="amr_deck_white"/>
       </visual>
-      <collision>
-        <origin xyz="0 0 0.025" rpy="0 0 0"/>
-        <geometry>
-          <box size="0.44 0.28 0.070"/>
-        </geometry>
-      </collision>
-      <collision>
-        <origin xyz="0.18 0.0 -0.020" rpy="0 0 0"/>
-        <geometry>
-          <sphere radius="0.0175"/>
-        </geometry>
-      </collision>
-      <collision>
-        <origin xyz="-0.18 0.0 -0.020" rpy="0 0 0"/>
-        <geometry>
-          <sphere radius="0.0175"/>
-        </geometry>
-      </collision>
     </link>
 
-    <!-- RIGHT WHEEL (3x scaled: radius 0.075m, width 0.075m) -->
+    <!-- FRONT HEADING CYAN LED VISOR (+X FRONT) -->
+    <link name="${prefix}front_led">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="0.01"/>
+        <inertia ixx="0.00002" iyy="0.00002" izz="0.00002" ixy="0" iyz="0" ixz="0"/>
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><box size="0.014 0.18 0.018"/></geometry>
+        <material name="amr_accent_cyan"/>
+      </visual>
+    </link>
+
+    <!-- RIGHT DRIVE WHEEL (recessed inside chassis at y=-0.135, radius 0.065m) -->
     <link name="${prefix}right_wheel">
       <inertial>
         <origin xyz="0 0 0" rpy="0 0 0"/>
-        <mass value="0.25"/>
-        <inertia ixx="0.00047" iyy="0.00070" izz="0.00047" ixy="0" iyz="0" ixz="0"/>
+        <mass value="0.30"/>
+        <inertia ixx="0.00035" iyy="0.00063" izz="0.00035" ixy="0" iyz="0" ixz="0"/>
       </inertial>
       <visual>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <geometry>
-          <mesh filename="package://mobile2_bot_description/meshes/right_wheel.stl" scale="0.003 0.003 0.003"/>
-        </geometry>
-        <material name="mobile2_bot_color0"/>
+        <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+        <geometry><cylinder radius="0.065" length="0.036"/></geometry>
+        <material name="amr_rubber_tire"/>
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="1.5708 0 0"/>
-        <geometry>
-          <cylinder radius="0.075" length="0.075"/>
-        </geometry>
+        <geometry><cylinder radius="0.065" length="0.036"/></geometry>
       </collision>
     </link>
 
-    <!-- LEFT WHEEL (3x scaled: radius 0.075m, width 0.075m) -->
+    <!-- LEFT DRIVE WHEEL (recessed inside chassis at y=+0.135, radius 0.065m) -->
     <link name="${prefix}left_wheel">
       <inertial>
         <origin xyz="0 0 0" rpy="0 0 0"/>
-        <mass value="0.25"/>
-        <inertia ixx="0.00047" iyy="0.00070" izz="0.00047" ixy="0" iyz="0" ixz="0"/>
+        <mass value="0.30"/>
+        <inertia ixx="0.00035" iyy="0.00063" izz="0.00035" ixy="0" iyz="0" ixz="0"/>
       </inertial>
       <visual>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <geometry>
-          <mesh filename="package://mobile2_bot_description/meshes/left_wheel.stl" scale="0.003 0.003 0.003"/>
-        </geometry>
-        <material name="mobile2_bot_color0"/>
+        <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+        <geometry><cylinder radius="0.065" length="0.036"/></geometry>
+        <material name="amr_rubber_tire"/>
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="1.5708 0 0"/>
-        <geometry>
-          <cylinder radius="0.075" length="0.075"/>
-        </geometry>
+        <geometry><cylinder radius="0.065" length="0.036"/></geometry>
       </collision>
     </link>
 
-    <!-- LIDAR (realistic physical size: ~0.08m diameter x 0.016m tall) -->
-    <link name="${prefix}lidar">
+    <!-- FRONT SUPPORT CASTER WHEEL (balances +X end at floor z=-0.065) -->
+    <link name="${prefix}front_caster">
       <inertial>
-        <origin xyz="0 0 0.008" rpy="0 0 0"/>
-        <mass value="0.12"/>
-        <inertia ixx="0.00006" iyy="0.00006" izz="0.00010" ixy="0" iyz="0" ixz="0"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="0.08"/>
+        <inertia ixx="0.000015" iyy="0.000015" izz="0.000015" ixy="0" iyz="0" ixz="0"/>
       </inertial>
       <visual>
         <origin xyz="0 0 0" rpy="0 0 0"/>
-        <geometry>
-          <mesh filename="package://mobile2_bot_description/meshes/lidar.stl" scale="0.0016 0.0016 0.0016"/>
-        </geometry>
-        <material name="mobile2_bot_color1"/>
+        <geometry><sphere radius="0.020"/></geometry>
+        <material name="amr_caster_metal"/>
       </visual>
       <collision>
-        <origin xyz="0 0 0.008" rpy="0 0 0"/>
-        <geometry>
-          <cylinder radius="0.04" length="0.016"/>
-        </geometry>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><sphere radius="0.020"/></geometry>
+      </collision>
+    </link>
+
+    <!-- REAR SUPPORT CASTER WHEEL (balances -X end at floor z=-0.065) -->
+    <link name="${prefix}rear_caster">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="0.08"/>
+        <inertia ixx="0.000015" iyy="0.000015" izz="0.000015" ixy="0" iyz="0" ixz="0"/>
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><sphere radius="0.020"/></geometry>
+        <material name="amr_caster_metal"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><sphere radius="0.020"/></geometry>
+      </collision>
+    </link>
+
+    <!-- LIDAR TURRET (mounted cleanly at FRONT nose x=+0.145m, sitting flush on z=+0.082m deck) -->
+    <link name="${prefix}lidar">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="0.14"/>
+        <inertia ixx="0.00007" iyy="0.00007" izz="0.00012" ixy="0" iyz="0" ixz="0"/>
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><cylinder radius="0.042" length="0.036"/></geometry>
+        <material name="amr_lidar_cap"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <geometry><cylinder radius="0.042" length="0.036"/></geometry>
       </collision>
     </link>
 
     <!-- JOINTS -->
+    <joint name="${prefix}bumper_skirt_joint" type="fixed">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <parent link="${prefix}base_link"/>
+      <child link="${prefix}bumper_skirt"/>
+    </joint>
+
+    <joint name="${prefix}cargo_deck_joint" type="fixed">
+      <origin xyz="-0.07 0.0 0.084" rpy="0 0 0"/>
+      <parent link="${prefix}base_link"/>
+      <child link="${prefix}cargo_deck"/>
+    </joint>
+
+    <joint name="${prefix}front_led_joint" type="fixed">
+      <origin xyz="0.212 0.0 0.045" rpy="0 0 0"/>
+      <parent link="${prefix}base_link"/>
+      <child link="${prefix}front_led"/>
+    </joint>
+
     <joint name="${prefix}revolute_1" type="continuous">
-      <origin xyz="0.0 -0.15 0.0375" rpy="0 0 0"/>
+      <origin xyz="0.0 -0.135 0.0" rpy="0 0 0"/>
       <parent link="${prefix}base_link"/>
       <child link="${prefix}right_wheel"/>
       <axis xyz="0 1 0"/>
-      <limit effort="20.0" velocity="10.0"/>
+      <limit effort="20.0" velocity="12.0"/>
     </joint>
 
     <joint name="${prefix}revolute_2" type="continuous">
-      <origin xyz="0.0 0.15 0.0375" rpy="0 0 0"/>
+      <origin xyz="0.0 0.135 0.0" rpy="0 0 0"/>
       <parent link="${prefix}base_link"/>
       <child link="${prefix}left_wheel"/>
       <axis xyz="0 1 0"/>
-      <limit effort="20.0" velocity="10.0"/>
+      <limit effort="20.0" velocity="12.0"/>
+    </joint>
+
+    <joint name="${prefix}front_caster_joint" type="fixed">
+      <origin xyz="0.16 0.0 -0.045" rpy="0 0 0"/>
+      <parent link="${prefix}base_link"/>
+      <child link="${prefix}front_caster"/>
+    </joint>
+
+    <joint name="${prefix}rear_caster_joint" type="fixed">
+      <origin xyz="-0.16 0.0 -0.045" rpy="0 0 0"/>
+      <parent link="${prefix}base_link"/>
+      <child link="${prefix}rear_caster"/>
     </joint>
 
     <joint name="${prefix}lidar_joint" type="fixed">
-      <origin xyz="0.13 0.0 0.174" rpy="0 0 0"/>
+      <origin xyz="0.145 0.0 0.100" rpy="0 0 0"/>
       <parent link="${prefix}base_link"/>
       <child link="${prefix}lidar"/>
     </joint>
 
   </xacro:macro>
-  <xacro:mobile2_bot prefix="$(arg prefix)"/>
 
+  <xacro:mobile2_bot prefix="$(arg prefix)"/>
 </robot>

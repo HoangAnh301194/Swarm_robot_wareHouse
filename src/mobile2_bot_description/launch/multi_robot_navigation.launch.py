@@ -88,7 +88,7 @@ def _make_robot_nav_actions(namespace, params_file, nav2_launch_dir, use_sim_tim
 
     return [
         TimerAction(period=start_offset, actions=[loc_group]),
-        TimerAction(period=start_offset + 2.5, actions=[nav_group]),
+        TimerAction(period=start_offset + 4.0, actions=[nav_group]),
     ]
 
 

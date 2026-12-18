@@ -17,6 +17,7 @@ from lifecycle_msgs.msg import Transition
 from lifecycle_msgs.srv import ChangeState, GetState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
+import tf2_ros
 
 DEFAULT_INITIAL_POSES = {
     'robot1': (0.0, 0.0),
@@ -145,7 +146,10 @@ class MultiRobotDispatcher(Node):
         self.static_map_data = None
         self.floor_indices = []
         self.safe_goal_mask = []
+        self.wall_edge_mask = []
         self.map_info = None
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
         self.lock = threading.RLock()
         self.reserved_indices = set()
@@ -297,11 +301,18 @@ class MultiRobotDispatcher(Node):
                     and self.coverage_data is not None
                     and self.map_info is not None
                 )
-            if ready and all(self.poses[r] is not None for r in self.robots):
+            tf_ready = all(
+                self.tf_buffer.can_transform('map', f'{r}base_link', Time())
+                for r in self.robots
+            )
+            if ready and all(self.poses[r] is not None for r in self.robots) and tf_ready:
                 break
             if ready:
                 for r in self.robots:
-                    if self.poses[r] is None and r in DEFAULT_INITIAL_POSES:
+                    if (
+                        self.poses[r] is None
+                        or not self.tf_buffer.can_transform('map', f'{r}base_link', Time())
+                    ) and r in DEFAULT_INITIAL_POSES:
                         ix, iy = DEFAULT_INITIAL_POSES[r]
                         self.publish_initial_pose(self.init_pubs[r], ix, iy)
             time.sleep(0.5)
@@ -331,10 +342,12 @@ class MultiRobotDispatcher(Node):
             self.floor_indices = [i for i, v in enumerate(self.static_map_data) if v == 0]
             self.map_info = msg.info
             w, h = msg.info.width, msg.info.height
-            # 3x robot footprint half-diagonal is ~0.31m; buf=9 (0.45m) prevents DWB stall near walls/boxes.
-            buf = 9
+            # Rounded body 0.44x0.36m (R_circ=0.252m); buf=6 (0.30m) hugs walls closely with spin clearance.
+            buf = 6
+            edge_r = 8
             sdata = self.static_map_data
             mask = [False] * (w * h)
+            edge_mask = [False] * (w * h)
             for idx in self.floor_indices:
                 cx, cy = idx % w, idx // w
                 if cx < buf or cx >= w - buf or cy < buf or cy >= h - buf:
@@ -349,7 +362,24 @@ class MultiRobotDispatcher(Node):
                     if not ok:
                         break
                 mask[idx] = ok
+                if ok:
+                    near_wall = False
+                    if cx < edge_r or cx >= w - edge_r or cy < edge_r or cy >= h - edge_r:
+                        near_wall = True
+                    else:
+                        for dy in range(-edge_r, edge_r + 1):
+                            row = (cy + dy) * w
+                            for dx in range(-edge_r, edge_r + 1):
+                                if abs(dx) <= buf and abs(dy) <= buf:
+                                    continue
+                                if sdata[row + cx + dx] != 0:
+                                    near_wall = True
+                                    break
+                            if near_wall:
+                                break
+                    edge_mask[idx] = near_wall
             self.safe_goal_mask = mask
+            self.wall_edge_mask = edge_mask
 
             # Partition floor equally by Y-coordinate into dedicated home zones per robot
             n_rob = max(1, len(self.robots))
@@ -462,7 +492,7 @@ class MultiRobotDispatcher(Node):
     def _find_goal_in_bounds(
         self, robot_name, robot_pose_xy, start_idx, start_cx, start_cy,
         y_lo, y_hi, width, height, res, cov_data, static_data, safe_mask,
-        reserved, blacklisted, other_indices, other_poses, strict_peers=True
+        edge_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=True
     ):
         lane_step = 7  # 0.35m lane spacing for 0.45m brush
         sweep_dir = self.sweep_dirs.get(robot_name, 1)
@@ -491,6 +521,7 @@ class MultiRobotDispatcher(Node):
         max_iterations = 95000
         stop_iter = None
         lane_candidates = []
+        edge_candidates = []
         any_candidates = []
 
         while queue:
@@ -529,6 +560,8 @@ class MultiRobotDispatcher(Node):
                         stop_iter = iterations + 1200
                     if len(lane_candidates) >= 36:
                         break
+                elif edge_mask and edge_mask[curr_idx]:
+                    edge_candidates.append((dist_m, curr_idx))
                 else:
                     any_candidates.append((dist_m, curr_idx))
 
@@ -548,6 +581,10 @@ class MultiRobotDispatcher(Node):
             _, chosen_idx = min(lane_candidates, key=lambda item: item[0])
             if abs((chosen_idx // width) - start_cy) > 2:
                 self.sweep_dirs[robot_name] = -sweep_dir
+            return chosen_idx
+
+        if edge_candidates:
+            _, chosen_idx = min(edge_candidates, key=lambda item: item[0])
             return chosen_idx
 
         if any_candidates:
@@ -571,6 +608,7 @@ class MultiRobotDispatcher(Node):
             cov_data = self.coverage_data
             static_data = self.static_map_data
             safe_mask = self.safe_goal_mask
+            edge_mask = self.wall_edge_mask
             reserved = set(self.reserved_indices)
             blacklisted = set(self.blacklisted)
             y_lo, y_hi = self.zone_bounds.get(robot_name, (0, height - 1))
@@ -589,13 +627,13 @@ class MultiRobotDispatcher(Node):
         chosen_idx = self._find_goal_in_bounds(
             robot_name, robot_pose_xy, start_idx, start_cx, start_cy,
             y_lo, y_hi, width, height, res, cov_data, static_data, safe_mask,
-            reserved, blacklisted, other_indices, other_poses, strict_peers=True
+            edge_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=True
         )
         if chosen_idx is None:
             chosen_idx = self._find_goal_in_bounds(
                 robot_name, robot_pose_xy, start_idx, start_cx, start_cy,
                 y_lo, y_hi, width, height, res, cov_data, static_data, safe_mask,
-                reserved, blacklisted, other_indices, other_poses, strict_peers=False
+                edge_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=False
             )
 
         # Pass 2: Home zone complete -> assist remaining uncovered zones cooperatively
@@ -606,7 +644,7 @@ class MultiRobotDispatcher(Node):
             chosen_idx = self._find_goal_in_bounds(
                 robot_name, robot_pose_xy, start_idx, start_cx, start_cy,
                 0, height - 1, width, height, res, cov_data, static_data, safe_mask,
-                reserved, blacklisted, other_indices, other_poses, strict_peers=True
+                edge_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=True
             )
 
         if chosen_idx is not None:

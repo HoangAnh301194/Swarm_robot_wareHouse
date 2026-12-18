@@ -161,24 +161,26 @@ controller_server:
       decel_lim_x: -2.5
       decel_lim_y: 0.0
       decel_lim_theta: -3.2
-      vx_samples: 12
+      vx_samples: 14
       vy_samples: 1
-      vtheta_samples: 18
+      vtheta_samples: 20
       sim_time: 0.85
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 3.0
-      xy_goal_tolerance: 0.20
+      xy_goal_tolerance: 0.18
       trans_stopped_velocity: 0.15
       short_circuit_trajectory_evaluation: True
       stateful: True
-      critics: ["Oscillation", "ObstacleFootprint", "PathAlign", "PathDist", "GoalDist"]
-      ObstacleFootprint.scale: 0.04
-      PathAlign.scale: 28.0
+      critics: ["Oscillation", "ObstacleFootprint", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      ObstacleFootprint.scale: 0.02
+      GoalAlign.scale: 18.0
+      GoalAlign.forward_point_distance: 0.25
+      PathAlign.scale: 20.0
       PathAlign.forward_point_distance: 0.25
       PathDist.scale: 32.0
-      GoalDist.scale: 20.0
-      Oscillation.scale: 1.0
+      GoalDist.scale: 24.0
+      Oscillation.scale: 2.0
 
 local_costmap:
   local_costmap:
@@ -197,7 +199,7 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.05
-      footprint: "[[0.24, 0.195], [0.24, -0.195], [-0.24, -0.195], [-0.24, 0.195]]"
+      footprint: "[[0.23, 0.11], [0.15, 0.19], [-0.15, 0.19], [-0.23, 0.11], [-0.23, -0.11], [-0.15, -0.19], [0.15, -0.19], [0.23, -0.11]]"
       plugins: ["static_layer", "voxel_layer", "inflation_layer"]
 
       static_layer:
@@ -207,8 +209,8 @@ local_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.38
+        cost_scaling_factor: 6.0
+        inflation_radius: 0.30
 
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
@@ -244,7 +246,7 @@ global_costmap:
       use_sim_time: True
       transform_tolerance: 3.0
       tf_buffer_duration: 30.0
-      footprint: "[[0.24, 0.195], [0.24, -0.195], [-0.24, -0.195], [-0.24, 0.195]]"
+      footprint: "[[0.23, 0.11], [0.15, 0.19], [-0.15, 0.19], [-0.23, 0.11], [-0.23, -0.11], [-0.15, -0.19], [0.15, -0.19], [0.23, -0.11]]"
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
@@ -271,8 +273,8 @@ global_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.38
+        cost_scaling_factor: 6.0
+        inflation_radius: 0.30
 
       always_send_full_costmap: True
 
@@ -299,7 +301,7 @@ planner_server:
     planner_plugins: ["GridBased"]
     GridBased:
       plugin: "nav2_navfn_planner/NavfnPlanner"
-      tolerance: 0.25
+      tolerance: 0.15
       use_astar: false
       allow_unknown: true
       transform_tolerance: 1.0

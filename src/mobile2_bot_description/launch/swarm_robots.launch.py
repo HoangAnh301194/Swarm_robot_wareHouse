@@ -36,7 +36,7 @@ def _launch_setup(context, *args, **kwargs):
                 'prefix': name,
                 'x': str(x),
                 'y': str(y),
-                'z': '0.045',
+                'z': '0.065',
                 'yaw': str(yaw),
                 'use_sim_time': use_sim_time,
                 'visualize_lidar': visualize_lidar,

@@ -32,7 +32,7 @@ def generate_nav2_params_file(template_yaml_path, robot_name, init_x, init_y, in
         ip = data['amcl']['ros__parameters'].setdefault('initial_pose', {})
         ip['x'] = float(init_x)
         ip['y'] = float(init_y)
-        ip['z'] = 0.045
+        ip['z'] = 0.065
         ip['yaw'] = float(init_yaw)
 
     out_path = os.path.join('/tmp', f'swarm_nav2_{robot_name}.yaml')
