@@ -145,6 +145,18 @@ class MultiRobotDispatcher(Node):
         self.last_log_wall = 0.0
 
         self.nav_initialized = False
+        self._lifecycle_clients = {}
+        lifecycle_services = ['/map_server/get_state']
+        for r in self.robots:
+            lifecycle_services.append(f'/{r}/amcl/get_state')
+            lifecycle_services.append(f'/{r}/bt_navigator/get_state')
+        for srv in lifecycle_services:
+            node_base = srv.rsplit('/', 1)[0]
+            self._lifecycle_clients[srv] = (
+                self.create_client(GetState, srv, callback_group=self.sub_cb_group),
+                self.create_client(ChangeState, f'{node_base}/change_state', callback_group=self.sub_cb_group),
+            )
+
         threading.Thread(target=self._wait_for_nav2, daemon=True).start()
 
         self.timer = self.create_timer(0.5, self.control_loop, callback_group=self.ctrl_cb_group)
@@ -153,47 +165,42 @@ class MultiRobotDispatcher(Node):
         )
 
     def _wait_for_lifecycle_active(self, service_name):
-        client = self.create_client(GetState, service_name, callback_group=self.sub_cb_group)
+        client, change_client = self._lifecycle_clients[service_name]
         node_base = service_name.rsplit('/', 1)[0]
-        change_client = self.create_client(ChangeState, f'{node_base}/change_state', callback_group=self.sub_cb_group)
         inactive_since = None
-        try:
-            while rclpy.ok():
-                if not client.wait_for_service(timeout_sec=1.0):
-                    self.get_logger().info(f'Waiting for service {service_name}...', throttle_duration_sec=5.0)
-                    continue
-                req = GetState.Request()
-                future = client.call_async(req)
-                deadline = time.time() + 2.0
-                while rclpy.ok() and not future.done() and time.time() < deadline:
-                    time.sleep(0.05)
-                if future.done() and future.result() is not None:
-                    state = future.result().current_state.label
-                    if state == 'active':
-                        self.get_logger().info(f'{service_name} is active')
-                        return
-                    if state == 'inactive':
-                        if inactive_since is None:
-                            inactive_since = time.time()
-                        elif time.time() - inactive_since > 8.0 and change_client.wait_for_service(timeout_sec=0.5):
-                            self.get_logger().warn(f'{node_base} stuck inactive >8s, requesting ACTIVATE...')
-                            creq = ChangeState.Request()
-                            creq.transition.id = Transition.TRANSITION_ACTIVATE
-                            cfut = change_client.call_async(creq)
-                            c_deadline = time.time() + 2.0
-                            while rclpy.ok() and not cfut.done() and time.time() < c_deadline:
-                                time.sleep(0.05)
-                            inactive_since = time.time()
-                    else:
-                        inactive_since = None
-                    self.get_logger().info(
-                        f'{service_name} state={state}, waiting for active...',
-                        throttle_duration_sec=5.0,
-                    )
-                time.sleep(0.5)
-        finally:
-            self.destroy_client(change_client)
-            self.destroy_client(client)
+        while rclpy.ok():
+            if not client.wait_for_service(timeout_sec=1.0):
+                self.get_logger().info(f'Waiting for service {service_name}...', throttle_duration_sec=5.0)
+                continue
+            req = GetState.Request()
+            future = client.call_async(req)
+            deadline = time.time() + 2.0
+            while rclpy.ok() and not future.done() and time.time() < deadline:
+                time.sleep(0.05)
+            if future.done() and future.result() is not None:
+                state = future.result().current_state.label
+                if state == 'active':
+                    self.get_logger().info(f'{service_name} is active')
+                    return
+                if state == 'inactive':
+                    if inactive_since is None:
+                        inactive_since = time.time()
+                    elif time.time() - inactive_since > 8.0 and change_client.wait_for_service(timeout_sec=0.5):
+                        self.get_logger().warn(f'{node_base} stuck inactive >8s, requesting ACTIVATE...')
+                        creq = ChangeState.Request()
+                        creq.transition.id = Transition.TRANSITION_ACTIVATE
+                        cfut = change_client.call_async(creq)
+                        c_deadline = time.time() + 2.0
+                        while rclpy.ok() and not cfut.done() and time.time() < c_deadline:
+                            time.sleep(0.05)
+                        inactive_since = time.time()
+                else:
+                    inactive_since = None
+                self.get_logger().info(
+                    f'{service_name} state={state}, waiting for active...',
+                    throttle_duration_sec=5.0,
+                )
+            time.sleep(0.5)
 
     def _wait_for_nav2(self):
         self.get_logger().info(f'Waiting for {len(self.robots)} robots AMCL, Nav2, and action servers...')
