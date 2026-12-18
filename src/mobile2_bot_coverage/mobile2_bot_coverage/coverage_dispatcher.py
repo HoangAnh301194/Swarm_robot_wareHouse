@@ -271,7 +271,7 @@ class MultiRobotDispatcher(Node):
 
         threading.Thread(target=self._wait_for_nav2, daemon=True).start()
 
-        self.timer = self.create_timer(0.10, self.control_loop, callback_group=self.ctrl_cb_group)
+        self.timer = self.create_timer(0.05, self.control_loop, callback_group=self.ctrl_cb_group)
         self.pass2_timer = self.create_timer(0.15, self._paint_pass2_cb, callback_group=self.sub_cb_group)
         self.align_timer = self.create_timer(0.05, self._dock_align_cb, callback_group=self.sub_cb_group)
         self._publish_dock_markers()
@@ -900,7 +900,6 @@ class MultiRobotDispatcher(Node):
                 and safe_mask[curr_idx]
                 and dist_sq >= min_dist_sq
                 and (curr_lane % lane_step) == 0
-                and (not turn_mask or turn_mask[curr_idx])
                 and not (abs(curr_lane - start_lane) <= 1 and (curr_sweep - start_sweep) * sweep_dir <= 0)
                 and self._is_cell_clear_of_peers(
                     curr_idx, other_indices, other_poses,
@@ -969,7 +968,7 @@ class MultiRobotDispatcher(Node):
                     if axis == 'v' and not (y_lo <= ny <= y_hi):
                         break
                     n_idx = ny * width + nx
-                    valid_turn = turn_mask[n_idx] if turn_mask else safe_mask[n_idx]
+                    valid_turn = safe_mask[n_idx]
                     if (
                         not valid_turn
                         or n_idx in reserved
@@ -1581,23 +1580,6 @@ class MultiRobotDispatcher(Node):
             return phase == 'DOCKED'
 
         if handle.busy:
-            handoff = self.queued_lane_handoff.get(robot_name)
-            if handoff is not None and handle.current_idx == handoff[0]:
-                live_now = self._get_live_pose_xy(robot_name)
-                if live_now is not None:
-                    mid_pose = self.index_to_pose(handoff[0])
-                    if math.hypot(live_now[0] - mid_pose.pose.position.x, live_now[1] - mid_pose.pose.position.y) <= 0.085:
-                        far_idx = handoff[1]
-                        self.queued_lane_handoff[robot_name] = None
-                        self.release_reservation(handoff[0])
-                        with self.lock:
-                            self.reserved_indices.add(far_idx)
-                        far_pose = self._make_goal_pose(far_idx, (mid_pose.pose.position.x, mid_pose.pose.position.y))
-                        self.get_logger().info(
-                            f'{handle.name} [{phase}] -> ArcHandoff ({far_pose.pose.position.x:.2f}, {far_pose.pose.position.y:.2f})'
-                        )
-                        handle.send_goal(far_pose, far_idx)
-                        return False
             timeout_wall = 45.0 if phase == 'DOCKING_NAV' else 26.0
             if time.time() - handle.goal_sent_wall > timeout_wall:
                 self.get_logger().warn(f'{handle.name} goal timed out (>{timeout_wall:.0f}s), canceling.')
