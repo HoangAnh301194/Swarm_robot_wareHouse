@@ -72,8 +72,8 @@
     <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
     <atmosphere type='adiabatic'/>
     <physics type='ode'>
-      <max_step_size>0.0015</max_step_size>
-      <real_time_factor>3</real_time_factor>
+      <max_step_size>0.002</max_step_size>
+      <real_time_factor>4</real_time_factor>
       <real_time_update_rate>2000</real_time_update_rate>
     </physics>
     <scene>
@@ -1072,6 +1072,40 @@
         <pose>0 0 10 0 -0 0</pose>
       </light>
     </state>
+    <model name='dock_r1_pad'>
+      <static>1</static>
+      <pose>-0.62 -0.82 0.002 0 0 0</pose>
+      <link name='link'>
+        <visual name='pad'>
+          <geometry>
+            <box>
+              <size>0.70 0.70 0.004</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.9 0.25 0.15 1</ambient>
+            <diffuse>0.9 0.25 0.15 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name='dock_r2_pad'>
+      <static>1</static>
+      <pose>7.68 9.20 0.002 0 0 0</pose>
+      <link name='link'>
+        <visual name='pad'>
+          <geometry>
+            <box>
+              <size>0.70 0.70 0.004</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.15 0.85 0.30 1</ambient>
+            <diffuse>0.15 0.85 0.30 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
     <gui fullscreen='0'>
       <camera name='user_camera'>
         <pose>0.784744 4.87606 30.4766 0 1.5138 1.36498</pose>

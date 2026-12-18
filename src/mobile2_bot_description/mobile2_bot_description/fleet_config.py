@@ -11,6 +11,14 @@ DEFAULT_FLEET = [
     ('robot4', 4.3, 8.8, 0.0),
 ]
 
+# Charging dock square zones at map corners: (center_x, center_y, fixed_dock_yaw_rad, square_half_size_m)
+DEFAULT_DOCKS = {
+    'robot1': (-0.62, -0.82, 0.0, 0.35),
+    'robot2': (7.68, 9.20, 0.0, 0.35),
+    'robot3': (2.60, 11.05, 0.0, 0.35),
+    'robot4': (4.30, 8.80, 0.0, 0.35),
+}
+
 
 def get_fleet(num_robots):
     count = max(1, min(int(num_robots), len(DEFAULT_FLEET)))

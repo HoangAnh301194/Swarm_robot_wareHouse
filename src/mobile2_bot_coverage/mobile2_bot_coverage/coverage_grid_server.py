@@ -65,7 +65,7 @@ class CoverageGridServer(Node):
         self.grid_dirty = False
         self.last_pub_wall = 0.0
 
-        self.create_timer(0.5, self.timer_callback)
+        self.create_timer(0.15, self.timer_callback)
         self.create_timer(0.15, self.trajectory_timer_callback)
         self.get_logger().info(
             f'Coverage Grid Server Started for robots={self.robots} (use_sim_time=True). Waiting for /map...'
@@ -139,7 +139,7 @@ class CoverageGridServer(Node):
                 self.paint_segment(self.prev_poses[r], pose)
                 self.prev_poses[r] = pose
 
-        if self.grid_dirty and (time.time() - self.last_pub_wall >= 1.0):
+        if self.grid_dirty and (time.time() - self.last_pub_wall >= 0.20):
             self.publish_grid()
             self.grid_dirty = False
             self.last_pub_wall = time.time()
@@ -164,9 +164,12 @@ class CoverageGridServer(Node):
         grid_x = int((x - self.origin_x) / self.resolution)
         grid_y = int((y - self.origin_y) / self.resolution)
 
-        brush_radius = 2
+        # Circular under-chassis brush r=0.158m (diameter 0.316m inside 0.36m wide robot body)
+        brush_radius = 3
         for i in range(-brush_radius, brush_radius + 1):
             for j in range(-brush_radius, brush_radius + 1):
+                if i * i + j * j > 10:
+                    continue
                 check_x = grid_x + i
                 check_y = grid_y + j
                 if 0 <= check_x < self.width and 0 <= check_y < self.height:
