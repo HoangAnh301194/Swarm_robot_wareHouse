@@ -66,6 +66,8 @@ def _make_robot_nav_actions(namespace, params_file, nav2_launch_dir, use_sim_tim
             executable='component_container_isolated',
             name='nav2_container',
             output='screen',
+            sigterm_timeout='2.0',
+            sigkill_timeout='2.0',
             parameters=[configured_params, {'autostart': autostart_bool}],
             remappings=tf_remaps,
         ),
