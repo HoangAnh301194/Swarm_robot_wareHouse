@@ -141,7 +141,7 @@ controller_server:
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.15
+      xy_goal_tolerance: 0.18
       yaw_goal_tolerance: 3.14
 
     FollowPath:
@@ -149,11 +149,11 @@ controller_server:
       debug_trajectory_details: True
       min_vel_x: 0.0
       min_vel_y: 0.0
-      max_vel_x: 0.32
+      max_vel_x: 0.36
       max_vel_y: 0.0
       max_vel_theta: 1.2
       min_speed_xy: 0.0
-      max_speed_xy: 0.32
+      max_speed_xy: 0.36
       min_speed_theta: 0.20
       acc_lim_x: 2.5
       acc_lim_y: 0.0
@@ -164,20 +164,20 @@ controller_server:
       vx_samples: 20
       vy_samples: 5
       vtheta_samples: 20
-      sim_time: 1.0
+      sim_time: 1.1
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 3.0
-      xy_goal_tolerance: 0.15
+      xy_goal_tolerance: 0.18
       trans_stopped_velocity: 0.20
       short_circuit_trajectory_evaluation: True
       stateful: True
       critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
       BaseObstacle.scale: 0.02
       PathAlign.scale: 20.0
-      PathAlign.forward_point_distance: 0.1
+      PathAlign.forward_point_distance: 0.15
       GoalAlign.scale: 0.0
-      GoalAlign.forward_point_distance: 0.1
+      GoalAlign.forward_point_distance: 0.15
       PathDist.scale: 32.0
       GoalDist.scale: 24.0
       RotateToGoal.scale: 4.0
@@ -201,12 +201,12 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.05
-      robot_radius: 0.14
+      footprint: "[[0.24, 0.195], [0.24, -0.195], [-0.24, -0.195], [-0.24, 0.195]]"
       plugins: ["voxel_layer", "inflation_layer"]
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.0
+        cost_scaling_factor: 4.0
         inflation_radius: 0.35
 
       voxel_layer:
@@ -225,10 +225,10 @@ local_costmap:
           clearing: True
           marking: True
           data_type: "LaserScan"
-          raytrace_max_range: 3.0
+          raytrace_max_range: 3.5
           raytrace_min_range: 0.0
-          obstacle_max_range: 2.5
-          obstacle_min_range: 0.0
+          obstacle_max_range: 3.0
+          obstacle_min_range: 0.10
 
 global_costmap:
   global_costmap:
@@ -243,7 +243,7 @@ global_costmap:
       use_sim_time: True
       transform_tolerance: 3.0
       tf_buffer_duration: 30.0
-      robot_radius: 0.14
+      footprint: "[[0.24, 0.195], [0.24, -0.195], [-0.24, -0.195], [-0.24, 0.195]]"
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
@@ -258,10 +258,10 @@ global_costmap:
           clearing: True
           marking: True
           data_type: "LaserScan"
-          raytrace_max_range: 3.0
+          raytrace_max_range: 3.5
           raytrace_min_range: 0.0
-          obstacle_max_range: 2.5
-          obstacle_min_range: 0.0
+          obstacle_max_range: 3.0
+          obstacle_min_range: 0.10
 
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
@@ -270,7 +270,7 @@ global_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.0
+        cost_scaling_factor: 4.0
         inflation_radius: 0.35
 
       always_send_full_costmap: True
@@ -298,7 +298,7 @@ planner_server:
     planner_plugins: ["GridBased"]
     GridBased:
       plugin: "nav2_navfn_planner/NavfnPlanner"
-      tolerance: 0.12
+      tolerance: 0.18
       use_astar: false
       allow_unknown: true
       transform_tolerance: 1.0

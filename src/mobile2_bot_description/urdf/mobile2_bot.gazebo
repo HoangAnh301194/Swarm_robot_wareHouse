@@ -25,8 +25,8 @@
       <left_joint>${prefix}revolute_2</left_joint>
       <right_joint>${prefix}revolute_1</right_joint>
 
-      <wheel_separation>0.10</wheel_separation>
-      <wheel_diameter>0.05</wheel_diameter>
+      <wheel_separation>0.30</wheel_separation>
+      <wheel_diameter>0.15</wheel_diameter>
 
       <publish_odom>true</publish_odom>
       <publish_odom_tf>true</publish_odom_tf>
@@ -38,8 +38,8 @@
       <robot_base_frame>${prefix}base_link</robot_base_frame>
 
       <command_timeout>1.0</command_timeout>
-      <max_wheel_torque>10.0</max_wheel_torque>
-      <max_wheel_acceleration>5.0</max_wheel_acceleration>
+      <max_wheel_torque>18.0</max_wheel_torque>
+      <max_wheel_acceleration>3.0</max_wheel_acceleration>
     </plugin>
   </gazebo>
 
@@ -86,7 +86,7 @@
           </horizontal>
         </scan>
         <range>
-          <min>0.08</min>
+          <min>0.12</min>
           <max>12.0</max>
           <resolution>0.01</resolution>
         </range>
@@ -109,7 +109,7 @@
         <!--FRAME NAME WITH PREFIX -->
         <frame_name>${prefix}lidar</frame_name>
 
-        <update_rate>5.0</update_rate>
+        <update_rate>10.0</update_rate>
       </plugin>
     </sensor>
   </gazebo>

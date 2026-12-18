@@ -34,7 +34,7 @@ def generate_launch_description():
             'prefix': 'robot1',
             'x': '0.0',
             'y': '0.0',
-            'z': '0.01',
+            'z': '0.045',
             'use_sim_time': use_sim_time,
             'visualize_lidar': visualize_lidar
         }.items()
@@ -48,7 +48,7 @@ def generate_launch_description():
             'prefix': 'robot2',
             'x': '1.5',
             'y': '1.0',
-            'z': '0.01',
+            'z': '0.045',
             'use_sim_time': use_sim_time,
             'visualize_lidar': visualize_lidar
         }.items()

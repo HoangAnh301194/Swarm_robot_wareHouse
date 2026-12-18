@@ -83,7 +83,7 @@ def generate_launch_description():
         DeclareLaunchArgument('prefix', default_value='robot1', description='TF prefix for the robot'),
         DeclareLaunchArgument('x', default_value='0.0', description='Spawn position X'),
         DeclareLaunchArgument('y', default_value='0.0', description='Spawn position Y'),
-        DeclareLaunchArgument('z', default_value='0.01', description='Spawn position Z'),
+        DeclareLaunchArgument('z', default_value='0.045', description='Spawn position Z'),
         DeclareLaunchArgument('yaw', default_value='0.0', description='Spawn yaw angle'),
         DeclareLaunchArgument('use_sim_time', default_value='true', description='Use simulation (Gazebo) clock if true'),
         DeclareLaunchArgument('visualize_lidar', default_value='true', description='Visualize LiDAR rays in Gazebo'),

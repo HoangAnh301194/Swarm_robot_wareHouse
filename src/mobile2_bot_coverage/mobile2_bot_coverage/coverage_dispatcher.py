@@ -327,7 +327,7 @@ class MultiRobotDispatcher(Node):
             self.floor_indices = [i for i, v in enumerate(self.static_map_data) if v == 0]
             self.map_info = msg.info
             w, h = msg.info.width, msg.info.height
-            buf = 3
+            buf = 5
             sdata = self.static_map_data
             mask = [False] * (w * h)
             for idx in self.floor_indices:
@@ -365,7 +365,7 @@ class MultiRobotDispatcher(Node):
             return gy * w + gx
         return None
 
-    def _is_far_from_other_goals(self, idx, other_indices, min_sep_m=1.2):
+    def _is_far_from_other_goals(self, idx, other_indices, min_sep_m=1.4):
         if not other_indices or self.map_info is None:
             return True
         w = self.map_info.width
@@ -408,7 +408,7 @@ class MultiRobotDispatcher(Node):
 
         start_cx = start_idx % width
         start_cy = start_idx // width
-        min_dist_sq = (0.35 / res) ** 2
+        min_dist_sq = (0.60 / res) ** 2
 
         queue = deque([start_idx])
         visited_bfs = {start_idx}
@@ -508,7 +508,7 @@ class MultiRobotDispatcher(Node):
                     and idx not in self.blacklisted
                     and safe_mask[idx]
                 ):
-                    if not self._is_far_from_other_goals(idx, other_indices, min_sep_m=0.35):
+                    if not self._is_far_from_other_goals(idx, other_indices, min_sep_m=0.70):
                         continue
                     if rx is None:
                         self.reserved_indices.add(idx)
@@ -524,7 +524,7 @@ class MultiRobotDispatcher(Node):
                 return self.index_to_pose(best_idx), best_idx
         return None, None
 
-    def is_safe_goal(self, idx, buffer_radius_cells=3):
+    def is_safe_goal(self, idx, buffer_radius_cells=5):
         with self.lock:
             if self.static_map_data is None or self.map_info is None:
                 return False
@@ -569,7 +569,7 @@ class MultiRobotDispatcher(Node):
         with self.lock:
             self.reserved_indices.discard(idx)
 
-    def _blacklist_patch(self, idx, radius_cells=2):
+    def _blacklist_patch(self, idx, radius_cells=3):
         if idx is None or self.map_info is None:
             return
         w = self.map_info.width
@@ -588,7 +588,7 @@ class MultiRobotDispatcher(Node):
         with self.lock:
             self.fail_counts[idx] = self.fail_counts.get(idx, 0) + 1
             if self.fail_counts[idx] >= 2:
-                self._blacklist_patch(idx, radius_cells=2)
+                self._blacklist_patch(idx, radius_cells=3)
 
     def get_coverage_stats(self):
         with self.lock:
@@ -621,7 +621,7 @@ class MultiRobotDispatcher(Node):
                 if handle.current_idx is not None:
                     self.release_reservation(handle.current_idx)
                     with self.lock:
-                        self._blacklist_patch(handle.current_idx, radius_cells=2)
+                        self._blacklist_patch(handle.current_idx, radius_cells=3)
                     handle.current_idx = None
                 handle.busy = False
                 handle.cooldown_until = time.time() + 1.5

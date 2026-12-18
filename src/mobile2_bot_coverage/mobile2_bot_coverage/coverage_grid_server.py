@@ -161,7 +161,7 @@ class CoverageGridServer(Node):
         grid_x = int((x - self.origin_x) / self.resolution)
         grid_y = int((y - self.origin_y) / self.resolution)
 
-        brush_radius = 1
+        brush_radius = 4
         for i in range(-brush_radius, brush_radius + 1):
             for j in range(-brush_radius, brush_radius + 1):
                 check_x = grid_x + i
