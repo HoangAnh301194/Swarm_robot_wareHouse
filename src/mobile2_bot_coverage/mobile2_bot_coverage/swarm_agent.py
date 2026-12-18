@@ -438,7 +438,17 @@ class Agent(Node):
         self.goal = None
         if self.auction_mode == 'asynchronous' and self.async_claim_key is not None:
             if status_label == 'SUCCEEDED' and not self.queue:
-                self._async_release_current('COMPLETED')
+                outcome = 'COMPLETED'
+                if self.async_claim_task is not None and self.floor is not None:
+                    tid, a, b = self.async_claim_task
+                    mask = (
+                        ~self.floor.covered
+                        if tid < len(self.floor.tasks)
+                        else self.floor.cleanup_targets(self.floor.covered)
+                    )
+                    if mask[a:b + 1].any():
+                        outcome = 'NO_PROGRESS'
+                self._async_release_current(outcome)
             elif status_label != 'SUCCEEDED':
                 self._async_release_current('FAILED')
 

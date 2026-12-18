@@ -390,7 +390,7 @@ class ReservationTable:
         self.issued_grants.pop(key, None)
         self.received_grants.pop(key, None)
         self._recompute_quarantined_tasks()
-        if outcome == 'FAILED':
+        if outcome in ('FAILED', 'NO_PROGRESS'):
             self.failures[res.task_id] = self.failures.get(res.task_id, 0) + 1
         return True
 

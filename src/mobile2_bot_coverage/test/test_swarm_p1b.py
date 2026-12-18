@@ -220,6 +220,33 @@ class TestSwarmP1b(unittest.TestCase):
         self.assertEqual(agents['robot1'].action_state, 'IDLE')
         self.assertEqual(agents['robot1'].queue, [])
 
+    def test_bug022_no_progress_strip_capped_at_3_attempts(self):
+        bus = {'status': [], 'res': [], 'cov': []}
+        agents = {
+            'robot1': make_mock_agent('robot1', ['robot1', 'robot2'], bus),
+            'robot2': make_mock_agent('robot2', ['robot1', 'robot2'], bus),
+        }
+        r1 = agents['robot1']
+        # Leave only strip 0 uncovered so r1 retries strip 0 until capped at 3
+        r1.floor.covered[:] = True
+        a0, b0 = r1.floor.tasks[0]
+        r1.floor.covered[a0:b0 + 1] = False
+        r1._async_heartbeat()
+        agents['robot2']._async_heartbeat()
+        pump_bus(agents, bus)
+        for _ in range(3):
+            r1._async_coord_tick()
+            pump_bus(agents, bus)
+            r1._async_coord_tick()
+            pump_bus(agents, bus)
+            tid = r1.async_claim_task[0]
+            r1.queue.clear()
+            r1.done('SUCCEEDED')  # Floor cells not painted -> NO_PROGRESS
+            pump_bus(agents, bus)
+        self.assertEqual(r1.table.failures.get(tid), 3)
+        r1._async_coord_tick()
+        self.assertNotEqual(r1.async_claim_task[0] if r1.async_claim_task else None, tid)
+
 
 if __name__ == '__main__':
     unittest.main()
