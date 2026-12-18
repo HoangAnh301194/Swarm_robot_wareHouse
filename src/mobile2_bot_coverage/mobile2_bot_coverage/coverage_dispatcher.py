@@ -271,7 +271,7 @@ class MultiRobotDispatcher(Node):
 
         threading.Thread(target=self._wait_for_nav2, daemon=True).start()
 
-        self.timer = self.create_timer(0.2, self.control_loop, callback_group=self.ctrl_cb_group)
+        self.timer = self.create_timer(0.10, self.control_loop, callback_group=self.ctrl_cb_group)
         self.pass2_timer = self.create_timer(0.15, self._paint_pass2_cb, callback_group=self.sub_cb_group)
         self.align_timer = self.create_timer(0.05, self._dock_align_cb, callback_group=self.sub_cb_group)
         self._publish_dock_markers()
@@ -1009,26 +1009,18 @@ class MultiRobotDispatcher(Node):
             sweep_map[robot_name] = new_dir
             step_map[robot_name] = 1 if chosen_lane > start_lane else -1
 
-            # Combine lane-entry turn + full lane sweep into a single non-stop NavigateThroughPoses arc
+            # Pair exact perpendicular lane-start + full lane sweep for seamless centerline handoff
             if abs(chosen_lane - start_lane) <= 8:
                 far_idx = self._scan_axis_lane_segment(
                     axis, chosen_cx, chosen_cy, new_dir, width, height, y_lo, y_hi,
                     target_data, safe_mask, reserved, blacklisted, other_indices, other_poses,
-                    min_steps=14, max_steps=160, min_g_sep=min_g_sep, min_r_sep=min_r_sep
+                    min_steps=6, max_steps=160, min_g_sep=min_g_sep, min_r_sep=min_r_sep
                 )
-                if far_idx is not None:
+                if far_idx is not None and far_idx != chosen_idx:
                     fcx, fcy = far_idx % width, far_idx // width
                     seg_cells = abs(fcx - chosen_cx) if axis == 'h' else abs(fcy - chosen_cy)
-                    if seg_cells >= 14:
-                        mid_off = min(13, seg_cells - 4)
-                        mx = (chosen_cx + new_dir * mid_off) if axis == 'h' else chosen_cx
-                        my = chosen_cy if axis == 'h' else (chosen_cy + new_dir * mid_off)
-                        mid_idx = my * width + mx
-                        if (
-                            safe_mask[mid_idx]
-                            and ((mx - start_cx) ** 2 + (my - start_cy) ** 2) * (res * res) >= 0.36
-                        ):
-                            return [mid_idx, far_idx]
+                    if seg_cells >= 6:
+                        return [chosen_idx, far_idx]
 
         return chosen_idx
 
@@ -1594,13 +1586,13 @@ class MultiRobotDispatcher(Node):
                 live_now = self._get_live_pose_xy(robot_name)
                 if live_now is not None:
                     mid_pose = self.index_to_pose(handoff[0])
-                    if math.hypot(live_now[0] - mid_pose.pose.position.x, live_now[1] - mid_pose.pose.position.y) <= 0.42:
+                    if math.hypot(live_now[0] - mid_pose.pose.position.x, live_now[1] - mid_pose.pose.position.y) <= 0.085:
                         far_idx = handoff[1]
                         self.queued_lane_handoff[robot_name] = None
                         self.release_reservation(handoff[0])
                         with self.lock:
                             self.reserved_indices.add(far_idx)
-                        far_pose = self._make_goal_pose(far_idx, live_now)
+                        far_pose = self._make_goal_pose(far_idx, (mid_pose.pose.position.x, mid_pose.pose.position.y))
                         self.get_logger().info(
                             f'{handle.name} [{phase}] -> ArcHandoff ({far_pose.pose.position.x:.2f}, {far_pose.pose.position.y:.2f})'
                         )
@@ -1670,6 +1662,20 @@ class MultiRobotDispatcher(Node):
                 handle.cooldown_until = time.time() + 0.4
                 self._same_goal_streak[robot_name] = 0
             elif handle.last_status == GoalStatus.STATUS_SUCCEEDED:
+                handoff_done = self.queued_lane_handoff.get(robot_name)
+                if handoff_done is not None and prev_idx == handoff_done[0]:
+                    far_idx = handoff_done[1]
+                    self.queued_lane_handoff[robot_name] = None
+                    handle.current_idx = None
+                    mid_pose = self.index_to_pose(prev_idx)
+                    with self.lock:
+                        self.reserved_indices.add(far_idx)
+                    far_pose = self._make_goal_pose(far_idx, (mid_pose.pose.position.x, mid_pose.pose.position.y))
+                    self.get_logger().info(
+                        f'{handle.name} [{phase}] -> ArcHandoff ({far_pose.pose.position.x:.2f}, {far_pose.pose.position.y:.2f})'
+                    )
+                    handle.send_goal(far_pose, far_idx)
+                    return False
                 prev_goal_same = (prev_idx == self._last_goal_idx.get(robot_name))
                 streak = (self._same_goal_streak.get(robot_name, 0) + 1) if prev_goal_same else 1
                 self._last_goal_idx[robot_name] = prev_idx

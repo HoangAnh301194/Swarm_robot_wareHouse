@@ -147,16 +147,16 @@ controller_server:
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.09
+      xy_goal_tolerance: 0.065
       yaw_goal_tolerance: 3.14
 
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       desired_linear_vel: 0.36
-      lookahead_dist: 0.30
-      min_lookahead_dist: 0.20
-      max_lookahead_dist: 0.55
-      lookahead_time: 1.1
+      lookahead_dist: 0.42
+      min_lookahead_dist: 0.28
+      max_lookahead_dist: 0.62
+      lookahead_time: 1.2
       rotate_to_heading_angular_vel: 1.5
       transform_tolerance: 2.0
       use_velocity_scaled_lookahead_dist: true
@@ -170,7 +170,7 @@ controller_server:
       regulated_linear_scaling_min_speed: 0.14
       use_rotate_to_heading: true
       allow_reversing: false
-      rotate_to_heading_min_angle: 1.65
+      rotate_to_heading_min_angle: 0.50
       max_angular_accel: 5.0
       max_robot_pose_search_dist: 4.0
       use_interpolation: true
@@ -293,7 +293,7 @@ planner_server:
     GridBased:
       plugin: "nav2_navfn_planner/NavfnPlanner"
       tolerance: 0.35
-      use_astar: true
+      use_astar: false
       allow_unknown: true
       transform_tolerance: 2.0
 
