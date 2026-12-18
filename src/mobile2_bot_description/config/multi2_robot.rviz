@@ -405,6 +405,82 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /robot4/trajectory
       Value: true
+    - Alpha: 1
+      Class: rviz_default_plugins/RobotModel
+      Collision Enabled: false
+      Description File: ""
+      Description Source: Topic
+      Description Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot5/robot_description
+      Enabled: true
+      Name: RobotModel_robot5
+      TF Prefix: ""
+      Update Interval: 0.0
+      Value: true
+      Visual Enabled: true
+    - Alpha: 1
+      Class: rviz_default_plugins/RobotModel
+      Collision Enabled: false
+      Description File: ""
+      Description Source: Topic
+      Description Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot6/robot_description
+      Enabled: true
+      Name: RobotModel_robot6
+      TF Prefix: ""
+      Update Interval: 0.0
+      Value: true
+      Visual Enabled: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 200; 90; 255
+      Enabled: true
+      Line Style: Lines
+      Line Width: 0.03
+      Name: Trajectory_robot5
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.02
+      Pose Style: None
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot5/trajectory
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 60; 230; 230
+      Enabled: true
+      Line Style: Lines
+      Line Width: 0.03
+      Name: Trajectory_robot6
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.02
+      Pose Style: None
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        Filter size: 10
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot6/trajectory
+      Value: true
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
