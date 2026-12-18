@@ -3,12 +3,12 @@
 import os
 import yaml
 
-# Verified free-floor spawn coordinates inside room.sdf (>= 0.99m obstacle clearance)
+# Verified equal-area zone spawn coordinates inside room.sdf (>= 0.90m obstacle clearance)
 DEFAULT_FLEET = [
     ('robot1', 0.0, 0.0, 0.0),
-    ('robot2', 4.8, 2.2, 0.0),
-    ('robot3', 1.5, 7.0, 0.0),
-    ('robot4', 4.5, 7.0, 0.0),
+    ('robot2', 0.5, 3.0, 0.0),
+    ('robot3', 0.8, 7.5, 0.0),
+    ('robot4', 4.3, 8.8, 0.0),
 ]
 
 
