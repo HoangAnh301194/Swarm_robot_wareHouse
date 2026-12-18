@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import time
 import zlib
 
 import rclpy
@@ -33,6 +34,10 @@ class Agent(Node):
         self.queue = []
         self.busy = self.finished = self.canceling = False
         self.nav2_ready = False
+        self.action_state = 'IDLE'
+        self._action_gen = 0
+        self.accept_deadline = 0.0
+        self.cancel_deadline = 0.0
         self.cancel_reason = None
         self.current_task = None
         self.current_wp = None
@@ -48,7 +53,10 @@ class Agent(Node):
             n: self.create_client(GetState, f'{n}/get_state') for n in self._lifecycle_nodes
         }
         self.lifecycle_states = {n: 'unknown' for n in self._lifecycle_nodes}
-        self._lifecycle_pending = set()
+        self.lifecycle_updated_at = {n: 0.0 for n in self._lifecycle_nodes}
+        self.lifecycle_last_poll = {n: 0.0 for n in self._lifecycle_nodes}
+        self._lifecycle_pending = {}
+        self._lifecycle_gen = 0
         self.pub = self.create_publisher(String, '/swarm/rounds', 20)
         self.create_subscription(String, '/swarm/rounds', self.receive, 20)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -93,45 +101,114 @@ class Agent(Node):
         except (ValueError, KeyError, TypeError, zlib.error):
             self.get_logger().warn('Invalid swarm packet', throttle_duration_sec=5.)
 
+    def _recompute_nav2_ready(self, now_mono=None):
+        if now_mono is None:
+            now_mono = time.monotonic()
+        all_active = all(s == 'active' for s in self.lifecycle_states.values())
+        all_fresh = all(
+            (now_mono - self.lifecycle_updated_at[n]) <= 5.0
+            for n in self._lifecycle_nodes
+        )
+        action_ready = self.nav.server_is_ready()
+        now_ready = all_active and all_fresh and action_ready
+        if now_ready and not self.nav2_ready:
+            self.nav2_ready = True
+            self.get_logger().info(f'Nav2 lifecycle ACTIVE for {self.robot}: {self.lifecycle_states}')
+        elif not now_ready and self.nav2_ready:
+            self.nav2_ready = False
+            self.get_logger().warn(
+                f'Nav2 readiness LOST for {self.robot}: states={self.lifecycle_states}, '
+                f'action_ready={action_ready}')
+        else:
+            self.nav2_ready = now_ready
+        return self.nav2_ready
+
     def _poll_lifecycle(self):
         if self.finished:
             return
+        now_mono = time.monotonic()
+        # Expire timed-out pending GetState requests (E2)
+        for name, info in list(self._lifecycle_pending.items()):
+            if now_mono - info['sent_at'] > 2.0:
+                fut = info['future']
+                if hasattr(fut, 'cancel'):
+                    try:
+                        fut.cancel()
+                    except Exception:
+                        pass
+                self._lifecycle_pending.pop(name, None)
+                self.lifecycle_states[name] = 'timeout'
+                self.lifecycle_updated_at[name] = now_mono
+
+        interval = 2.0 if self.nav2_ready else 0.5
         for name, client in self.lifecycle_clients.items():
-            if self.lifecycle_states[name] == 'active' or name in self._lifecycle_pending:
-                continue
             if not client.service_is_ready():
                 self.lifecycle_states[name] = 'unavailable'
+                self.lifecycle_updated_at[name] = now_mono
+                self._lifecycle_pending.pop(name, None)
                 continue
-            self._lifecycle_pending.add(name)
+            if name in self._lifecycle_pending:
+                continue
+            if now_mono - self.lifecycle_last_poll[name] < interval:
+                continue
+            self._lifecycle_gen += 1
+            gen = self._lifecycle_gen
+            self.lifecycle_last_poll[name] = now_mono
             fut = client.call_async(GetState.Request())
-            fut.add_done_callback(lambda f, n=name: self._on_lifecycle_state(n, f))
+            self._lifecycle_pending[name] = {
+                'future': fut,
+                'sent_at': now_mono,
+                'generation': gen,
+            }
+            fut.add_done_callback(lambda f, n=name, g=gen: self._on_lifecycle_state(n, g, f))
+        self._recompute_nav2_ready(now_mono)
 
-    def _on_lifecycle_state(self, name, future):
-        self._lifecycle_pending.discard(name)
+    def _on_lifecycle_state(self, name, gen, future):
+        pending = self._lifecycle_pending.get(name)
+        if pending is None or pending['generation'] != gen:
+            return
+        self._lifecycle_pending.pop(name, None)
+        now_mono = time.monotonic()
         try:
             res = future.result()
             self.lifecycle_states[name] = res.current_state.label
         except Exception:
             self.lifecycle_states[name] = 'error'
-        now_ready = all(s == 'active' for s in self.lifecycle_states.values())
-        if now_ready and not self.nav2_ready:
-            self.nav2_ready = True
-            self.get_logger().info(f'Nav2 lifecycle ACTIVE for {self.robot}: {self.lifecycle_states}')
-        elif not now_ready:
-            self.nav2_ready = False
+        self.lifecycle_updated_at[name] = now_mono
+        self._recompute_nav2_ready(now_mono)
 
     def tick(self):
         if self.floor is None or self.finished:
             return
         now = self.get_clock().now().nanoseconds / 1e9
-        if self.busy and self.goal is not None and now > self.deadline and not self.canceling:
+        now_mono = time.monotonic()
+        # Action watchdogs (E3): acceptance timeout (5s), execution timeout (120s sim), cancel timeout (5s)
+        if self.action_state == 'SENDING_GOAL' and now_mono > self.accept_deadline:
+            self.get_logger().warn(
+                f'[{self.robot}] round={self.current_task[0] if self.current_task else -1} '
+                f'strip={self.current_task[1] if self.current_task else -1} '
+                f'wp={self.current_wp} status=ACCEPT_TIMEOUT -> RECOVERY_REQUIRED')
+            self._action_gen += 1
+            self.action_state = 'RECOVERY_REQUIRED'
+            self.done('ACCEPT_TIMEOUT')
+        elif self.action_state == 'EXECUTING' and self.goal is not None and now > self.deadline:
+            self.action_state = 'CANCELING'
             self.canceling = True
             self.cancel_reason = 'TIMEOUT'
+            self.cancel_deadline = now_mono + 5.0
             self.get_logger().warn(
                 f'[{self.robot}] round={self.current_task[0] if self.current_task else -1} '
                 f'strip={self.current_task[1] if self.current_task else -1} '
                 f'wp={self.current_wp} status=TIMEOUT_CANCELING')
-            self.goal.cancel_goal_async()  # Wait for a terminal result before releasing.
+            self.goal.cancel_goal_async()
+        elif self.action_state == 'CANCELING' and now_mono > self.cancel_deadline:
+            self.get_logger().warn(
+                f'[{self.robot}] round={self.current_task[0] if self.current_task else -1} '
+                f'strip={self.current_task[1] if self.current_task else -1} '
+                f'wp={self.current_wp} status=CANCEL_TIMEOUT -> RECOVERY_REQUIRED')
+            self._action_gen += 1
+            self.action_state = 'RECOVERY_REQUIRED'
+            self.done('CANCEL_TIMEOUT')
         try:
             tf = self.tf.lookup_transform('map', self.robot + 'base_link', Time())
             t = tf.transform.translation
@@ -151,7 +228,7 @@ class Agent(Node):
                 self.floor.sweep(old, xy)
         self.floor.paint(xy)
         self.previous = xy, stamp
-        if not self.nav2_ready or not self.nav.server_is_ready():
+        if not self._recompute_nav2_ready(now_mono):
             not_ready = {k: v for k, v in self.lifecycle_states.items() if v != 'active'}
             self.get_logger().info(
                 f'Waiting for Nav2 readiness ({self.robot}): lifecycle={not_ready}, '
@@ -199,19 +276,38 @@ class Agent(Node):
         pose.pose.orientation.z = math.sin(yaw / 2)
         pose.pose.orientation.w = math.cos(yaw / 2)
         self.busy = True
+        self.action_state = 'SENDING_GOAL'
+        self._action_gen += 1
+        gen = self._action_gen
+        self.accept_deadline = time.monotonic() + 5.0
         self.cancel_reason = None
-        self.nav.send_goal_async(request).add_done_callback(self.accepted)
+        self.nav.send_goal_async(request).add_done_callback(lambda f, g=gen: self.accepted(f, g))
 
-    def accepted(self, future):
-        self.goal = future.result()
-        if not self.goal.accepted:
+    def accepted(self, future, gen=None):
+        if gen is not None and gen != self._action_gen:
+            return
+        try:
+            self.goal = future.result()
+        except Exception as exc:
+            self.get_logger().warn(f'[{self.robot}] send_goal_async failed: {exc}')
             self.done('REJECTED')
             return
+        if self.goal is None or not self.goal.accepted:
+            self.done('REJECTED')
+            return
+        self.action_state = 'EXECUTING'
         self.deadline = self.get_clock().now().nanoseconds / 1e9 + 120.
-        self.goal.get_result_async().add_done_callback(self.result)
+        self.goal.get_result_async().add_done_callback(lambda f, g=gen: self.result(f, g))
 
-    def result(self, future):
-        status = future.result().status
+    def result(self, future, gen=None):
+        if gen is not None and gen != self._action_gen:
+            return
+        try:
+            status = future.result().status
+        except Exception as exc:
+            self.get_logger().warn(f'[{self.robot}] get_result_async failed: {exc}')
+            self.done('ABORTED')
+            return
         if status == GoalStatus.STATUS_SUCCEEDED:
             label = 'SUCCEEDED'
         elif status == GoalStatus.STATUS_CANCELED:
@@ -234,6 +330,7 @@ class Agent(Node):
                 f'[{self.robot}] round={r_idx} strip={t_id} wp={self.current_wp} '
                 f'status={status_label} -> Strip interrupted, remaining cells return to auction')
         self.busy = self.canceling = False
+        self.action_state = 'IDLE'
         self.cancel_reason = None
         self.goal = None
 
