@@ -33,14 +33,13 @@ def _launch_setup(context, *args, **kwargs):
         rviz_name = 'multi4_robot.rviz'
     default_rviz = os.path.join(pkg_share, 'config', rviz_name)
 
-    robots_launch_file = 'two_robots.launch.py' if num_robots == 2 else 'swarm_robots.launch.py'
+    robots_launch_file = 'swarm_robots.launch.py'
     robots_args = {
+        'num_robots': str(num_robots),
         'use_sim_time': use_sim_time,
         'gui': gui,
         'visualize_lidar': visualize_lidar,
     }
-    if num_robots != 2:
-        robots_args['num_robots'] = str(num_robots)
 
     spawn_delay = 9.0 if num_robots <= 2 else float(num_robots * 2.5 + 2.0)
 
@@ -128,7 +127,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='true', description='Use Gazebo simulation clock'),
         DeclareLaunchArgument('gui', default_value='true', description='Launch Gazebo client GUI'),
         DeclareLaunchArgument('rviz', default_value='true', description='Launch RViz2 visualization'),
-        DeclareLaunchArgument('visualize_lidar', default_value='true', description='Visualize LiDAR rays in Gazebo'),
+        DeclareLaunchArgument('visualize_lidar', default_value='false', description='Visualize LiDAR rays in Gazebo'),
         DeclareLaunchArgument('map', default_value=default_map, description='Path to global map yaml'),
         DeclareLaunchArgument('autostart', default_value='true', description='Autostart Nav2 lifecycle nodes'),
         OpaqueFunction(function=_launch_setup),

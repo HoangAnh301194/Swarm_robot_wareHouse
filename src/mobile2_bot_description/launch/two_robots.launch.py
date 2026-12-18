@@ -40,14 +40,14 @@ def generate_launch_description():
         }.items()
     )
 
-    # Spawn second robot (offset position)
+    # Spawn second robot (offset position matching fleet_config.py)
     robot2 = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(spawn_one_launch),
         launch_arguments={
             'namespace': 'robot2',
             'prefix': 'robot2',
-            'x': '1.5',
-            'y': '1.0',
+            'x': '0.5',
+            'y': '3.0',
             'z': '0.045',
             'use_sim_time': use_sim_time,
             'visualize_lidar': visualize_lidar

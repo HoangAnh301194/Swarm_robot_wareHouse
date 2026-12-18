@@ -53,6 +53,8 @@ def generate_launch_description():
             description='Set to "false" to run Gazebo headless (gzserver only)'
         ),
         set_gazebo_model_path,
+        SetEnvironmentVariable(name='LIBGL_ALWAYS_SOFTWARE', value='0'),
+        SetEnvironmentVariable(name='LP_NUM_THREADS', value='1'),
         dbg_world,
         dbg_model_path,
         gazebo,
