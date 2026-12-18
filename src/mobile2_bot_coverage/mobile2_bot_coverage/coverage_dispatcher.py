@@ -140,6 +140,7 @@ class MultiRobotDispatcher(Node):
         self.coverage_data = None
         self.static_map_data = None
         self.floor_indices = []
+        self.safe_goal_mask = []
         self.map_info = None
 
         self.lock = threading.RLock()
@@ -324,8 +325,26 @@ class MultiRobotDispatcher(Node):
         with self.lock:
             self.static_map_data = list(msg.data)
             self.floor_indices = [i for i, v in enumerate(self.static_map_data) if v == 0]
-            if self.map_info is None:
-                self.map_info = msg.info
+            self.map_info = msg.info
+            w, h = msg.info.width, msg.info.height
+            buf = 3
+            sdata = self.static_map_data
+            mask = [False] * (w * h)
+            for idx in self.floor_indices:
+                cx, cy = idx % w, idx // w
+                if cx < buf or cx >= w - buf or cy < buf or cy >= h - buf:
+                    continue
+                ok = True
+                for dy in range(-buf, buf + 1):
+                    row = (cy + dy) * w
+                    for dx in range(-buf, buf + 1):
+                        if sdata[row + cx + dx] != 0:
+                            ok = False
+                            break
+                    if not ok:
+                        break
+                mask[idx] = ok
+            self.safe_goal_mask = mask
 
     def _pose_cb(self, robot_name, msg):
         self.poses[robot_name] = (msg.pose.pose.position.x, msg.pose.pose.position.y)
@@ -364,11 +383,21 @@ class MultiRobotDispatcher(Node):
 
     def get_nearest_unvisited_goal(self, robot_pose_xy, other_indices=None, heading_xy=None):
         with self.lock:
-            if self.coverage_data is None or self.static_map_data is None or self.map_info is None:
+            if (
+                self.coverage_data is None
+                or self.static_map_data is None
+                or self.map_info is None
+                or not self.safe_goal_mask
+            ):
                 return None, None
             width = self.map_info.width
             height = self.map_info.height
             res = self.map_info.resolution
+            cov_data = self.coverage_data
+            static_data = self.static_map_data
+            safe_mask = self.safe_goal_mask
+            reserved = set(self.reserved_indices)
+            blacklisted = set(self.blacklisted)
 
         if robot_pose_xy is None:
             return self.get_nearest_fallback(None, other_indices)
@@ -403,41 +432,40 @@ class MultiRobotDispatcher(Node):
             dy_c = curr_cy - start_cy
             dist_sq = dx_c * dx_c + dy_c * dy_c
 
-            with self.lock:
-                if (
-                    self.coverage_data[curr_idx] == 0
-                    and self.static_map_data[curr_idx] == 0
-                    and curr_idx not in self.reserved_indices
-                    and curr_idx not in self.blacklisted
-                    and self.is_safe_goal(curr_idx)
-                ):
-                    if self._is_far_from_other_goals(curr_idx, other_indices):
-                        if dist_sq >= min_dist_sq:
-                            dist_cells = math.sqrt(dist_sq)
-                            dist_m = dist_cells * res
-                            heading_bonus = 0.0
-                            if heading_xy is not None and dist_cells > 1e-6:
-                                dot = (dx_c * heading_xy[0] + dy_c * heading_xy[1]) / dist_cells
-                                heading_bonus = 0.35 * dot
-                            candidates.append((dist_m - heading_bonus, curr_idx))
-                            if stop_iter is None:
-                                stop_iter = iterations + 350
-                            if len(candidates) >= 24:
-                                break
-                        elif fallback_close_idx is None:
-                            fallback_close_idx = curr_idx
+            if (
+                cov_data[curr_idx] == 0
+                and static_data[curr_idx] == 0
+                and curr_idx not in reserved
+                and curr_idx not in blacklisted
+                and safe_mask[curr_idx]
+            ):
+                if self._is_far_from_other_goals(curr_idx, other_indices):
+                    if dist_sq >= min_dist_sq:
+                        dist_cells = math.sqrt(dist_sq)
+                        dist_m = dist_cells * res
+                        heading_bonus = 0.0
+                        if heading_xy is not None and dist_cells > 1e-6:
+                            dot = (dx_c * heading_xy[0] + dy_c * heading_xy[1]) / dist_cells
+                            heading_bonus = 0.35 * dot
+                        candidates.append((dist_m - heading_bonus, curr_idx))
+                        if stop_iter is None:
+                            stop_iter = iterations + 350
+                        if len(candidates) >= 24:
+                            break
+                    elif fallback_close_idx is None:
+                        fallback_close_idx = curr_idx
 
-                for nx, ny in (
-                    (curr_cx + 1, curr_cy),
-                    (curr_cx - 1, curr_cy),
-                    (curr_cx, curr_cy + 1),
-                    (curr_cx, curr_cy - 1),
-                ):
-                    if 0 <= nx < width and 0 <= ny < height:
-                        n_idx = ny * width + nx
-                        if n_idx not in visited_bfs and self.static_map_data[n_idx] == 0:
-                            visited_bfs.add(n_idx)
-                            queue.append(n_idx)
+            for nx, ny in (
+                (curr_cx + 1, curr_cy),
+                (curr_cx - 1, curr_cy),
+                (curr_cx, curr_cy + 1),
+                (curr_cx, curr_cy - 1),
+            ):
+                if 0 <= nx < width and 0 <= ny < height:
+                    n_idx = ny * width + nx
+                    if n_idx not in visited_bfs and static_data[n_idx] == 0:
+                        visited_bfs.add(n_idx)
+                        queue.append(n_idx)
 
         if candidates:
             _, best_idx = min(candidates, key=lambda item: item[0])
@@ -454,7 +482,12 @@ class MultiRobotDispatcher(Node):
 
     def get_nearest_fallback(self, robot_pose_xy, other_indices=None):
         with self.lock:
-            if self.coverage_data is None or self.static_map_data is None or self.map_info is None:
+            if (
+                self.coverage_data is None
+                or not self.floor_indices
+                or not self.safe_goal_mask
+                or self.map_info is None
+            ):
                 return None, None
             width = self.map_info.width
             best_idx = None
@@ -466,13 +499,14 @@ class MultiRobotDispatcher(Node):
                 if r_idx is not None:
                     rx, ry = r_idx % width, r_idx // width
 
-            for idx, cov in enumerate(self.coverage_data):
+            cov_data = self.coverage_data
+            safe_mask = self.safe_goal_mask
+            for idx in self.floor_indices:
                 if (
-                    cov == 0
-                    and self.static_map_data[idx] == 0
+                    cov_data[idx] == 0
                     and idx not in self.reserved_indices
                     and idx not in self.blacklisted
-                    and self.is_safe_goal(idx)
+                    and safe_mask[idx]
                 ):
                     if not self._is_far_from_other_goals(idx, other_indices, min_sep_m=0.35):
                         continue
