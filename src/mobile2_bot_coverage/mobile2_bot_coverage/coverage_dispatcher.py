@@ -262,7 +262,7 @@ class MultiRobotDispatcher(Node):
 
         threading.Thread(target=self._wait_for_nav2, daemon=True).start()
 
-        self.timer = self.create_timer(0.4, self.control_loop, callback_group=self.ctrl_cb_group)
+        self.timer = self.create_timer(0.2, self.control_loop, callback_group=self.ctrl_cb_group)
         self.pass2_timer = self.create_timer(0.15, self._paint_pass2_cb, callback_group=self.sub_cb_group)
         self.align_timer = self.create_timer(0.05, self._dock_align_cb, callback_group=self.sub_cb_group)
         self._publish_dock_markers()
@@ -671,10 +671,10 @@ class MultiRobotDispatcher(Node):
             dx, dy, dock_yaw, half = self.dock_stations[r]
             err = _normalize_angle(dock_yaw - cur_yaw)
             cmd = Twist()
-            if abs(err) <= 0.035:
+            if abs(err) <= 0.04:
                 self.cmd_vel_pubs[r].publish(cmd)
                 self.align_ok_count[r] = self.align_ok_count.get(r, 0) + 1
-                if self.align_ok_count[r] >= 3:
+                if self.align_ok_count[r] >= 8:
                     in_square = (abs(cur_x - dx) <= half and abs(cur_y - dy) <= half)
                     self.robot_phase[r] = 'DOCKED'
                     self.get_logger().info(
@@ -684,7 +684,7 @@ class MultiRobotDispatcher(Node):
                     )
                 continue
 
-            if time.time() - self.align_start_wall.get(r, 0.0) > 15.0:
+            if time.time() - self.align_start_wall.get(r, 0.0) > 25.0:
                 self.cmd_vel_pubs[r].publish(cmd)
                 in_square = (abs(cur_x - dx) <= half and abs(cur_y - dy) <= half)
                 self.robot_phase[r] = 'DOCKED'
@@ -695,7 +695,7 @@ class MultiRobotDispatcher(Node):
                 continue
 
             self.align_ok_count[r] = 0
-            cmd.angular.z = math.copysign(max(0.26, min(0.85, abs(err) * 2.2)), err)
+            cmd.angular.z = math.copysign(max(0.10, min(0.60, abs(err) * 1.2)), err)
             self.cmd_vel_pubs[r].publish(cmd)
 
     def pose_to_index(self, x, y):
@@ -1108,17 +1108,16 @@ class MultiRobotDispatcher(Node):
                 self._mark_perim_tried(entry_idx, width, height, perim_mask, radius=2)
             return entry_idx
 
-        # Already near contour: walk up to 14 connected perimeter cells (~0.70m stroke) along uncovered edge
+        # Already near contour: walk a persistent-direction stroke, then keep only the longest near-straight chord
         cur_idx = entry_idx
         cur_x, cur_y = ecx, ecy
         dir_x = cur_x - start_cx
         dir_y = cur_y - start_cy
         visited_walk = {cur_idx}
         self._mark_perim_tried(cur_idx, width, height, perim_mask, radius=1)
-        zero_gain_run = 0
-        best_idx = cur_idx
+        walk = [(cur_x, cur_y, cur_idx)]
 
-        for _ in range(14):
+        for _ in range(26):
             best_next = None
             best_score = -1e9
             for dx, dy in (
@@ -1137,32 +1136,50 @@ class MultiRobotDispatcher(Node):
                     or not self._is_cell_clear_of_peers(n_idx, other_indices, other_poses, min_g_sep, min_r_sep)
                 ):
                     continue
-                dot = dx * dir_x + dy * dir_y
-                if (dir_x != 0 or dir_y != 0) and dot < 0:
+                dnorm = math.hypot(dir_x, dir_y)
+                align = ((dx * dir_x + dy * dir_y) / (math.hypot(dx, dy) * dnorm)) if dnorm > 0 else 0.0
+                if dnorm > 0 and align < 0.5:
                     continue
                 gain = self._cell_uncovered_brush_gain(n_idx, width, height, cov_data, static_data)
-                align = (dot / (math.hypot(dx, dy) * max(1.0, math.hypot(dir_x, dir_y)))) if (dir_x or dir_y) else 0.0
-                score = gain * 3.0 + align * 1.5 - (0.2 if abs(dx) + abs(dy) == 2 else 0.0)
+                score = align * 6.0 + min(gain, 6) * 0.4 - (0.3 if abs(dx) + abs(dy) == 2 else 0.0)
                 if score > best_score:
                     best_score = score
-                    best_next = (n_idx, nx, ny, dx, dy, gain)
-
+                    best_next = (n_idx, nx, ny, dx, dy)
             if best_next is None:
                 break
-            n_idx, nx, ny, dx, dy, gain = best_next
-            if gain == 0:
-                zero_gain_run += 1
-                if zero_gain_run > 3:
-                    break
-            else:
-                zero_gain_run = 0
-                best_idx = n_idx
+            n_idx, nx, ny, dx, dy = best_next
             visited_walk.add(n_idx)
-            self._mark_perim_tried(n_idx, width, height, perim_mask, radius=1)
+            walk.append((nx, ny, n_idx))
             cur_idx, cur_x, cur_y = n_idx, nx, ny
-            dir_x, dir_y = dx, dy
+            # low-pass the heading so staircase steps do not make it zig-zag
+            dn = max(1.0, math.hypot(dir_x, dir_y))
+            dir_x = 0.7 * dir_x / dn + 0.3 * dx
+            dir_y = 0.7 * dir_y / dn + 0.3 * dy
 
-        return best_idx
+        # Longest prefix whose every point stays within 2.5 cells (0.125 m) of the chord start -> candidate
+        sx, sy, _ = walk[0]
+        best_k = 0
+        for k in range(1, len(walk)):
+            kx, ky, _ = walk[k]
+            clen = math.hypot(kx - sx, ky - sy)
+            if clen < 1e-6:
+                continue
+            ok = True
+            for j in range(1, k):
+                jx, jy, _ = walk[j]
+                dev = abs((kx - sx) * (sy - jy) - (sx - jx) * (ky - sy)) / clen
+                if dev > 2.5:
+                    ok = False
+                    break
+            if ok:
+                best_k = k
+            else:
+                break
+        if best_k == 0 and len(walk) > 1:
+            best_k = 1
+        for j in range(best_k + 1):
+            self._mark_perim_tried(walk[j][2], width, height, perim_mask, radius=3)
+        return walk[best_k][2]
 
     def _find_cleanup_row_col_goal(
         self, robot_name, start_idx, start_cx, start_cy,

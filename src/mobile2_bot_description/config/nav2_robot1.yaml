@@ -151,13 +151,13 @@ controller_server:
       min_lookahead_dist: 0.24
       max_lookahead_dist: 0.55
       lookahead_time: 1.1
-      rotate_to_heading_angular_vel: 1.15
+      rotate_to_heading_angular_vel: 1.5
       transform_tolerance: 2.0
       use_velocity_scaled_lookahead_dist: true
-      min_approach_linear_velocity: 0.06
-      approach_velocity_scaling_dist: 0.28
-      use_collision_detection: true
-      max_allowed_time_to_collision_up_to_carrot: 0.60
+      min_approach_linear_velocity: 0.10
+      approach_velocity_scaling_dist: 0.20
+      use_collision_detection: false
+      max_allowed_time_to_collision_up_to_carrot: 0.15
       use_regulated_linear_velocity_scaling: true
       use_cost_regulated_linear_velocity_scaling: false
       regulated_linear_scaling_min_radius: 0.55
@@ -165,7 +165,7 @@ controller_server:
       use_rotate_to_heading: true
       allow_reversing: false
       rotate_to_heading_min_angle: 0.65
-      max_angular_accel: 3.2
+      max_angular_accel: 5.0
       max_robot_pose_search_dist: 4.0
       use_interpolation: true
 
@@ -350,8 +350,8 @@ velocity_smoother:
     feedback: "OPEN_LOOP"
     max_velocity: [0.40, 0.0, 1.5]
     min_velocity: [-0.40, 0.0, -1.5]
-    max_accel: [2.5, 0.0, 3.2]
-    max_decel: [-2.5, 0.0, -3.2]
+    max_accel: [2.5, 0.0, 5.0]
+    max_decel: [-2.5, 0.0, -5.0]
     odom_topic: "/robot1/odom"
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
