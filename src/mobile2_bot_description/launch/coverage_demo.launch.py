@@ -105,6 +105,7 @@ def _launch_setup(context, *args, **kwargs):
                     output='screen',
                     arguments=['-d', default_rviz],
                     parameters=[{'use_sim_time': use_sim_time_bool}],
+                    additional_env={'QT_QPA_PLATFORM': 'xcb'},
                 ),
             ],
         ),

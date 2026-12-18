@@ -139,6 +139,7 @@ class MultiRobotDispatcher(Node):
 
         self.coverage_data = None
         self.static_map_data = None
+        self.floor_indices = []
         self.map_info = None
 
         self.lock = threading.RLock()
@@ -192,7 +193,7 @@ class MultiRobotDispatcher(Node):
 
         threading.Thread(target=self._wait_for_nav2, daemon=True).start()
 
-        self.timer = self.create_timer(0.5, self.control_loop, callback_group=self.ctrl_cb_group)
+        self.timer = self.create_timer(0.8, self.control_loop, callback_group=self.ctrl_cb_group)
         self.get_logger().info(
             f'Swarm Dispatcher Started for robots={self.robots} (async ActionClient, use_sim_time=True).'
         )
@@ -322,6 +323,7 @@ class MultiRobotDispatcher(Node):
     def static_map_cb(self, msg):
         with self.lock:
             self.static_map_data = list(msg.data)
+            self.floor_indices = [i for i, v in enumerate(self.static_map_data) if v == 0]
             if self.map_info is None:
                 self.map_info = msg.info
 
@@ -377,7 +379,7 @@ class MultiRobotDispatcher(Node):
 
         start_cx = start_idx % width
         start_cy = start_idx // width
-        min_dist_sq = (0.55 / res) ** 2
+        min_dist_sq = (0.35 / res) ** 2
 
         queue = deque([start_idx])
         visited_bfs = {start_idx}
@@ -556,15 +558,11 @@ class MultiRobotDispatcher(Node):
 
     def get_coverage_stats(self):
         with self.lock:
-            if self.coverage_data is None or self.static_map_data is None:
+            if self.coverage_data is None or not self.floor_indices:
                 return 0, 0, 0.0
-            total = 0
-            covered = 0
-            for i, v in enumerate(self.static_map_data):
-                if v == 0:
-                    total += 1
-                    if self.coverage_data[i] == 100:
-                        covered += 1
+            total = len(self.floor_indices)
+            cov_data = self.coverage_data
+            covered = sum(1 for i in self.floor_indices if cov_data[i] == 100)
             ratio = (covered / total) if total > 0 else 0.0
             return covered, total, ratio
 
@@ -634,17 +632,17 @@ class MultiRobotDispatcher(Node):
         if not self.nav_initialized or self.mission_done:
             return
 
-        covered, total, ratio = self.get_coverage_stats()
         now_wall = time.time()
-        if now_wall - self.last_log_wall >= 5.0 and total > 0:
+        if now_wall - self.last_log_wall >= 5.0:
             self.last_log_wall = now_wall
-            self.get_logger().info(
-                f'Coverage Progress: {ratio * 100.0:.2f}% ({covered}/{total} cells)'
-            )
-
-        if total > 0 and ratio >= 0.98:
-            self._finish_mission('MISSION COMPLETE (>= 98% coverage achieved)')
-            return
+            covered, total, ratio = self.get_coverage_stats()
+            if total > 0:
+                self.get_logger().info(
+                    f'Coverage Progress: {ratio * 100.0:.2f}% ({covered}/{total} cells)'
+                )
+                if ratio >= 0.98:
+                    self._finish_mission('MISSION COMPLETE (>= 98% coverage achieved)')
+                    return
 
         no_goals = [self._process_robot(r) for r in self.robots]
         if all(no_goals) and all(not h.busy for h in self.handles.values()):

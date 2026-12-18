@@ -198,16 +198,16 @@ local_costmap:
       rolling_window: true
       transform_tolerance: 3.0
       tf_buffer_duration: 30.0
-      width: 2
-      height: 2
+      width: 3
+      height: 3
       resolution: 0.05
-      robot_radius: 0.125
+      robot_radius: 0.14
       plugins: ["voxel_layer", "inflation_layer"]
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.5
-        inflation_radius: 0.24
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.35
 
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
@@ -243,7 +243,7 @@ global_costmap:
       use_sim_time: True
       transform_tolerance: 3.0
       tf_buffer_duration: 30.0
-      robot_radius: 0.125
+      robot_radius: 0.14
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
@@ -270,8 +270,8 @@ global_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.5
-        inflation_radius: 0.24
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.35
 
       always_send_full_costmap: True
 
