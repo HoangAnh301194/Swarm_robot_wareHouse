@@ -59,7 +59,7 @@ Visualization Manager:
     Color Scheme: map
     Draw Behind: false
     Enabled: true
-    Name: Map
+    Name: StaticMap
     Topic:
       Depth: 10
       Durability Policy: Transient Local
@@ -296,7 +296,7 @@ Visualization Manager:
     Color Scheme: costmap
     Draw Behind: false
     Enabled: true
-    Name: Map
+    Name: CoverageGrid
     Topic:
       Depth: 10
       Durability Policy: Transient Local
@@ -375,6 +375,90 @@ Visualization Manager:
       Reliability Policy: Reliable
       Value: /robot3/trajectory
     Value: true
+  - Alpha: 0.45
+    Class: rviz_default_plugins/Map
+    Color Scheme: costmap
+    Draw Behind: false
+    Enabled: true
+    Name: LocalCostmap_robot1
+    Topic:
+      Depth: 5
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot1/local_costmap/costmap
+    Update Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot1/local_costmap/costmap_updates
+    Use Timestamp: false
+    Value: true
+  - Alpha: 0.45
+    Class: rviz_default_plugins/Map
+    Color Scheme: costmap
+    Draw Behind: false
+    Enabled: false
+    Name: LocalCostmap_robot2
+    Topic:
+      Depth: 5
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot2/local_costmap/costmap
+    Update Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot2/local_costmap/costmap_updates
+    Use Timestamp: false
+    Value: false
+  - Alpha: 0.45
+    Class: rviz_default_plugins/Map
+    Color Scheme: costmap
+    Draw Behind: false
+    Enabled: false
+    Name: LocalCostmap_robot3
+    Topic:
+      Depth: 5
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot3/local_costmap/costmap
+    Update Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot3/local_costmap/costmap_updates
+    Use Timestamp: false
+    Value: false
+  - Alpha: 0.35
+    Class: rviz_default_plugins/Map
+    Color Scheme: costmap
+    Draw Behind: false
+    Enabled: false
+    Name: GlobalCostmap_robot1
+    Topic:
+      Depth: 5
+      Durability Policy: Transient Local
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot1/global_costmap/costmap
+    Update Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /robot1/global_costmap/costmap_updates
+    Use Timestamp: false
+    Value: false
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
