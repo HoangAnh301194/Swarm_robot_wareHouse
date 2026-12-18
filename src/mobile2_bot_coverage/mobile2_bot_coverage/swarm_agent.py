@@ -2,7 +2,9 @@
 import hashlib
 import json
 import math
+import random
 import time
+import uuid
 import zlib
 
 import rclpy
@@ -12,13 +14,24 @@ from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
 from rclpy.action import ActionClient
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from std_msgs.msg import String
 from std_srvs.srv import Empty
 
+from .swarm_auction import available_tasks, compute_bid, select_winner
 from .swarm_core import Floor, Rounds, decode, encode
+from .swarm_protocol import (
+    ClaimKey,
+    GrantRecord,
+    PeerTracker,
+    compute_claim_digest,
+    make_envelope,
+    validate_envelope,
+)
+from .swarm_reservation import ReservationState, ReservationTable
 
 
 class Agent(Node):
@@ -33,6 +46,21 @@ class Agent(Node):
         if not self.session or self.robot not in names or len(set(names)) != len(names):
             raise ValueError('invalid session or roster')
         self.rounds = Rounds(names)
+        self.boot_id = uuid.uuid4().hex[:12]
+        self.epoch = 0
+        self.msg_seq = 0
+        self.cov_seq = 0
+        self.last_xy = None
+        self.last_yaw = 0.0
+        self.tf_fresh = False
+        self.table = None
+        self.peer_tracker = PeerTracker(names)
+        self.async_claim_key = None
+        self.async_claim_task = None
+        self.async_exec_waypoints = []
+        self.async_backoff_until = 0.0
+        self.last_renew_mono = 0.0
+        self.renew_seq = 0
         self.floor = self.previous = self.goal = None
         self.queue = []
         self.busy = self.finished = self.canceling = False
@@ -60,13 +88,25 @@ class Agent(Node):
         self.lifecycle_last_poll = {n: 0.0 for n in self._lifecycle_nodes}
         self._lifecycle_pending = {}
         self._lifecycle_gen = 0
-        self.pub = self.create_publisher(String, '/swarm/rounds', 20)
-        self.create_subscription(String, '/swarm/rounds', self.receive, 20)
+        self._steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        if self.auction_mode == 'synchronous':
+            self.pub = self.create_publisher(String, '/swarm/rounds', 20)
+            self.create_subscription(String, '/swarm/rounds', self.receive, 20)
+            self.create_timer(.5, self.broadcast)
+        else:
+            self.status_pub = self.create_publisher(String, '/swarm/status', 50)
+            self.res_pub = self.create_publisher(String, '/swarm/reservations', 50)
+            self.cov_pub = self.create_publisher(String, '/swarm/coverage', 50)
+            self.create_subscription(String, '/swarm/status', self._on_status, 50)
+            self.create_subscription(String, '/swarm/reservations', self._on_reservation, 50)
+            self.create_subscription(String, '/swarm/coverage', self._on_coverage, 50)
+            self.create_timer(.5, self._async_heartbeat, clock=self._steady_clock)
+            self.create_timer(.5, self._async_publish_coverage)
+            self.create_timer(.1, self._async_coord_tick, clock=self._steady_clock)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, '/map', self.map_cb, latched)
         self.create_timer(.1, self.tick)
-        self.create_timer(.5, self.broadcast)
-        self.create_timer(.5, self._poll_lifecycle)
+        self.create_timer(.5, self._poll_lifecycle, clock=self._steady_clock)
 
     def map_cb(self, msg):
         if self.floor is not None:
@@ -78,7 +118,17 @@ class Agent(Node):
         self.floor = Floor(msg.data, info.width, info.resolution, (p.x, p.y))
         meta = (info.width, info.height, info.resolution, p.x, p.y, sorted(self.rounds.names))
         self.key = hashlib.sha256(repr(meta).encode() + bytes(msg.data)).hexdigest()
-        self.get_logger().info(f'{len(self.floor.tasks)} strips, session={self.session}')
+        if self.auction_mode == 'asynchronous':
+            self.table = ReservationTable(
+                self.rounds.names,
+                self.floor,
+                session=self.session,
+                map_key=self.key,
+                local_robot_id=self.robot,
+                local_boot_id=self.boot_id,
+            )
+        self.get_logger().info(
+            f'{len(self.floor.tasks)} strips, session={self.session}, mode={self.auction_mode}')
 
     def broadcast(self):
         if self.floor is None:
@@ -214,12 +264,17 @@ class Agent(Node):
             if now - stamp > 1.5:
                 raise LookupError
         except (tf2_ros.TransformException, LookupError):
+            self.tf_fresh = False
             self.previous = None
             if now >= self.refresh_at and self.refresh.service_is_ready():
                 self.refresh.call_async(Empty.Request())
                 self.refresh_at = now + 1.
             return
         xy = (t.x, t.y)
+        q = tf.transform.rotation
+        self.last_xy = xy
+        self.last_yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.tf_fresh = True
         if self.previous is not None:
             old, ts = self.previous
             if 0 < stamp - ts <= .6 and math.dist(old, xy) <= .5 * (stamp - ts) + .06:
@@ -242,6 +297,8 @@ class Agent(Node):
             return
         if self.queue:
             self.send(xy)
+            return
+        if self.auction_mode == 'asynchronous':
             return
         r = self.rounds
         if self.robot not in r.rows.get(r.index, {}):
@@ -371,6 +428,276 @@ class Agent(Node):
         self.action_state = 'IDLE'
         self.cancel_reason = None
         self.goal = None
+        if self.auction_mode == 'asynchronous' and self.async_claim_key is not None:
+            if status_label == 'SUCCEEDED' and not self.queue:
+                self._async_release_current('COMPLETED')
+            elif status_label != 'SUCCEEDED':
+                self._async_release_current('FAILED')
+
+    # --- Asynchronous P1b Coordination Engine ---
+    def _next_seq(self):
+        self.msg_seq += 1
+        return self.msg_seq
+
+    def _publish_env(self, pub, msg_type, payload):
+        if self.floor is None:
+            return
+        env = make_envelope(
+            self.session, self.key, self.robot, self.boot_id,
+            self._next_seq(), msg_type, payload,
+        )
+        pub.publish(String(data=json.dumps(env)))
+
+    def _async_heartbeat(self):
+        if self.floor is None or self.last_xy is None or self.finished:
+            return
+        t_id = self.async_claim_task[0] if self.async_claim_task else None
+        self._publish_env(self.status_pub, 'STATUS', {
+            'xy': [float(self.last_xy[0]), float(self.last_xy[1])],
+            'yaw': float(self.last_yaw),
+            'state': self.action_state,
+            'nav_ready': bool(self.nav2_ready),
+            'task_id': t_id,
+        })
+
+    def _async_publish_coverage(self):
+        if self.floor is None or self.finished:
+            return
+        self.cov_seq += 1
+        self._publish_env(self.cov_pub, 'COVERAGE', {
+            'coverage_seq': self.cov_seq,
+            'bits': encode(self.floor.covered),
+        })
+
+    def _on_status(self, msg):
+        if self.floor is None:
+            return
+        ok, env = validate_envelope(msg.data, self.session, self.key, self.rounds.names)
+        if not ok:
+            return
+        if env['type'] != 'STATUS':
+            return
+        self.peer_tracker.update_status(
+            env['sender'], env['boot_id'], env['seq'], env['payload'], time.monotonic()
+        )
+
+    def _on_coverage(self, msg):
+        if self.floor is None or self.finished:
+            return
+        ok, env = validate_envelope(msg.data, self.session, self.key, self.rounds.names)
+        if not ok or env['type'] != 'COVERAGE':
+            return
+        try:
+            bits = decode(env['payload']['bits'], self.floor.free.size)
+            self.floor.covered |= bits
+        except (ValueError, zlib.error):
+            pass
+
+    def _on_reservation(self, msg):
+        if self.floor is None or self.table is None:
+            return
+        num_tasks = len(self.floor.tasks) + len(self.floor.cleanup)
+        ok, env = validate_envelope(
+            msg.data, self.session, self.key, self.rounds.names,
+            floor_size=self.floor.free.size, num_tasks=num_tasks,
+        )
+        if not ok:
+            return
+        mtype = env['type']
+        p = env['payload']
+        sender = env['sender']
+        sender_boot = env['boot_id']
+        now_mono = time.monotonic()
+
+        if mtype == 'CLAIM':
+            key = ClaimKey.from_dict(p['key'])
+            if sender != key.owner:
+                return
+            ok_g, res_g = self.table.grant(
+                key, p['task_id'], p['start'], p['end'],
+                self.robot, now_mono, voter_boot_id=self.boot_id,
+            )
+            if ok_g:
+                self._publish_env(self.res_pub, 'GRANT', {
+                    'key': key.to_dict(),
+                    'task_id': p['task_id'],
+                    'voter': self.robot,
+                    'voter_boot_id': self.boot_id,
+                    'claim_digest': res_g.claim_digest,
+                })
+            else:
+                self._publish_env(self.res_pub, 'DENY', {
+                    'key': key.to_dict(),
+                    'task_id': p['task_id'],
+                    'reason': str(res_g),
+                })
+        elif mtype == 'GRANT':
+            key = ClaimKey.from_dict(p['key'])
+            rec = GrantRecord(
+                voter=str(p['voter']),
+                voter_boot_id=str(p.get('voter_boot_id', sender_boot)),
+                key=key,
+                task_id=int(p['task_id']),
+                claim_digest=str(p['claim_digest']),
+            )
+            self.table.record_received_grant(sender, sender_boot, rec)
+        elif mtype == 'COMMIT':
+            key = ClaimKey.from_dict(p['key'])
+            grants = [GrantRecord.from_dict(g) for g in p['grants']]
+            if self.table.observe_commit(key, p['task_id'], p['start'], p['end'], grants, now_mono):
+                if key.owner != self.robot:
+                    self.table.start_executing(key, now_mono)
+        elif mtype == 'RENEW':
+            key = ClaimKey.from_dict(p['key'])
+            self.table.renew(key, int(p['renewal_seq']), now_mono)
+        elif mtype == 'RELEASE':
+            key = ClaimKey.from_dict(p['key'])
+            if self.table.release(key, p['outcome'], now_mono, sender=sender, event_id=p['event_id']):
+                self._publish_env(self.res_pub, 'RELEASE_ACK', {
+                    'key': key.to_dict(),
+                    'task_id': p['task_id'],
+                    'voter': self.robot,
+                })
+
+    def _async_release_current(self, outcome):
+        if self.table is None or self.async_claim_key is None:
+            return
+        key = self.async_claim_key
+        task_id = self.async_claim_task[0] if self.async_claim_task else -1
+        ev_id = f'{self.boot_id}_{key.epoch}_{outcome}'
+        now_mono = time.monotonic()
+        self.table.release(key, outcome, now_mono, sender=self.robot, event_id=ev_id)
+        self._publish_env(self.res_pub, 'RELEASE', {
+            'key': key.to_dict(),
+            'task_id': task_id,
+            'outcome': outcome,
+            'event_id': ev_id,
+        })
+        self.async_claim_key = None
+        self.async_claim_task = None
+        self.async_exec_waypoints = []
+
+    def _async_coord_tick(self):
+        if self.floor is None or self.table is None or self.finished:
+            return
+        now_mono = time.monotonic()
+        # Renew active lease every 1.0s
+        if self.async_claim_key is not None and self.action_state in ('SENDING_GOAL', 'EXECUTING'):
+            if now_mono - self.last_renew_mono >= 1.0:
+                self.last_renew_mono = now_mono
+                self.renew_seq += 1
+                self.table.renew(self.async_claim_key, self.renew_seq, now_mono)
+                self._publish_env(self.res_pub, 'RENEW', {
+                    'key': self.async_claim_key.to_dict(),
+                    'task_id': self.async_claim_task[0],
+                    'renewal_seq': self.renew_seq,
+                })
+
+        # Expire timed-out proposals or stale peer leases
+        expired = self.table.expire(now_mono)
+        for exp_key, exp_status in expired:
+            if exp_key == self.async_claim_key and exp_status == 'WITHDRAWN':
+                self.get_logger().warn(
+                    f'[{self.robot}] claim {exp_key.claim_id} timed out waiting quorum -> WITHDRAWN')
+                self._publish_env(self.res_pub, 'RELEASE', {
+                    'key': exp_key.to_dict(),
+                    'task_id': self.async_claim_task[0] if self.async_claim_task else -1,
+                    'outcome': 'WITHDRAWN',
+                    'event_id': f'{self.boot_id}_{exp_key.epoch}_WITHDRAWN',
+                })
+                self.async_claim_key = None
+                self.async_claim_task = None
+                self.async_backoff_until = now_mono + random.uniform(0.1, 0.4)
+
+        if not self.nav2_ready or not self.tf_fresh or not self.table.reconciled:
+            return
+        if self.action_state != 'IDLE' or self.busy or self.queue:
+            return
+        if self.last_xy is None or now_mono < self.async_backoff_until:
+            return
+
+        # If we have a pending claim, check for quorum
+        if self.async_claim_key is not None:
+            key = self.async_claim_key
+            task = self.async_claim_task
+            recv = self.table.received_grants.get(key, {})
+            if len(recv) >= self.table.quorum:
+                grants = list(recv.values())
+                if self.table.observe_commit(key, *task, grants, now_mono):
+                    if self.table.authorize_local_execution(key, now_mono):
+                        self._publish_env(self.res_pub, 'COMMIT', {
+                            'key': key.to_dict(),
+                            'task_id': task[0],
+                            'start': task[1],
+                            'end': task[2],
+                            'grants': [g.to_dict() for g in grants],
+                        })
+                        self.last_renew_mono = now_mono
+                        self.current_task = (key.epoch, task[0], task[1], task[2])
+                        self.queue = list(self.async_exec_waypoints)
+                        self.get_logger().info(
+                            f'[{self.robot}] async COMMITTED strip={task[0]} ({self.queue[0]}->{self.queue[-1]}) '
+                            f'quorum={len(grants)}/{len(self.rounds.names)}')
+                        self.send(self.last_xy)
+            return
+
+        # Otherwise pick best available strip and propose CLAIM
+        avail = available_tasks(
+            self.floor, self.floor.covered, self.table.active_tuples(),
+            self.table.failures, quarantined=self.table.quarantined_tasks,
+        )
+        if not avail:
+            if not self.table.has_incomplete_work():
+                self.finished = True
+                free = int(self.floor.free.sum())
+                cov = int(self.floor.covered.sum())
+                status = 'STRIPS_FINISHED' if not self.table.failures else 'PARTIAL'
+                self.get_logger().info(f'[{self.robot}] ASYNC {status} floor={cov}/{free}')
+            return
+
+        self.epoch += 1
+        cid = f'c_{self.epoch}'
+        robot_snap = {
+            'robot_id': self.robot,
+            'boot_id': self.boot_id,
+            'epoch': self.epoch,
+            'claim_id': cid,
+            'xy': self.last_xy,
+            'yaw': self.last_yaw,
+        }
+        bids = [
+            compute_bid(self.floor, robot_snap, t, self.table.failures.get(t[0], 0))
+            for t in avail
+        ]
+        winner = select_winner(bids)
+        if winner is None:
+            return
+        t_obj = next(t for t in avail if t[0] == winner.task_id)
+        key = winner.key
+        if self.table.request(key, *t_obj, now=now_mono) is None:
+            return
+        ok_g, rec = self.table.grant(
+            key, *t_obj, self.robot, now_mono, voter_boot_id=self.boot_id
+        )
+        if ok_g:
+            self.table.record_received_grant(self.robot, self.boot_id, rec)
+        self.async_claim_key = key
+        self.async_claim_task = t_obj
+        self.async_exec_waypoints = [winner.start] if winner.start == winner.end else [winner.start, winner.end]
+        self._publish_env(self.res_pub, 'CLAIM', {
+            'key': key.to_dict(),
+            'task_id': t_obj[0],
+            'start': t_obj[1],
+            'end': t_obj[2],
+        })
+        if ok_g:
+            self._publish_env(self.res_pub, 'GRANT', {
+                'key': key.to_dict(),
+                'task_id': t_obj[0],
+                'voter': self.robot,
+                'voter_boot_id': self.boot_id,
+                'claim_digest': rec.claim_digest,
+            })
 
 
 def main(args=None):
