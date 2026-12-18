@@ -21,7 +21,7 @@ from rclpy.time import Time
 from std_msgs.msg import String
 from std_srvs.srv import Empty
 
-from .swarm_auction import available_tasks, compute_bid, select_winner
+from .swarm_auction import available_tasks, compute_bid, conflicts as strip_conflicts, select_winner
 from .swarm_core import Floor, Rounds, decode, encode
 from .swarm_protocol import (
     ClaimKey,
@@ -58,6 +58,7 @@ class Agent(Node):
         self.async_claim_key = None
         self.async_claim_task = None
         self.async_exec_waypoints = []
+        self.last_claim_tx_mono = 0.0
         self.async_backoff_until = 0.0
         self.last_renew_mono = 0.0
         self.renew_seq = 0
@@ -296,6 +297,13 @@ class Agent(Node):
         if self.busy:
             return
         if self.queue:
+            if self.auction_mode == 'asynchronous':
+                res = self.table.reservations.get(self.async_claim_key) if self.table and self.async_claim_key else None
+                if res is None or res.state != ReservationState.EXECUTING:
+                    self.get_logger().warn(
+                        f'[{self.robot}] blocking next waypoint: reservation not EXECUTING ({res.state if res else None})')
+                    self.queue.clear()
+                    return
             self.send(xy)
             return
         if self.auction_mode == 'asynchronous':
@@ -513,6 +521,31 @@ class Agent(Node):
             key = ClaimKey.from_dict(p['key'])
             if sender != key.owner:
                 return
+            # BUG-016: If both robots simultaneously self-proposed conflicting claims,
+            # yield deterministically to lower (task_id, owner) if we have no peer grants yet.
+            if (
+                sender != self.robot
+                and self.async_claim_key is not None
+                and self.async_claim_task is not None
+                and self.action_state == 'IDLE'
+            ):
+                my_res = self.table.reservations.get(self.async_claim_key)
+                my_recv = self.table.received_grants.get(self.async_claim_key, {})
+                if (
+                    my_res is not None
+                    and my_res.state in (ReservationState.PROPOSING, ReservationState.GRANTED)
+                    and set(my_recv.keys()).issubset({self.robot})
+                    and (
+                        p['task_id'] == self.async_claim_task[0]
+                        or strip_conflicts(self.floor, (p['task_id'], p['start'], p['end']), self.async_claim_task)
+                    )
+                    and (p['task_id'], sender) < (self.async_claim_task[0], self.robot)
+                ):
+                    self.get_logger().info(
+                        f'[{self.robot}] yielding uncommitted claim strip={self.async_claim_task[0]} '
+                        f'to higher-priority peer {sender} strip={p["task_id"]}')
+                    self._async_release_current('WITHDRAWN')
+                    self.async_backoff_until = now_mono + random.uniform(0.15, 0.35)
             ok_g, res_g = self.table.grant(
                 key, p['task_id'], p['start'], p['end'],
                 self.robot, now_mono, voter_boot_id=self.boot_id,
@@ -576,6 +609,7 @@ class Agent(Node):
         self.async_claim_key = None
         self.async_claim_task = None
         self.async_exec_waypoints = []
+        self.last_claim_tx_mono = 0.0
 
     def _async_coord_tick(self):
         if self.floor is None or self.table is None or self.finished:
@@ -639,6 +673,33 @@ class Agent(Node):
                             f'[{self.robot}] async COMMITTED strip={task[0]} ({self.queue[0]}->{self.queue[-1]}) '
                             f'quorum={len(grants)}/{len(self.rounds.names)}')
                         self.send(self.last_xy)
+            elif now_mono - self.last_claim_tx_mono >= 0.4:
+                self.last_claim_tx_mono = now_mono
+                self._publish_env(self.res_pub, 'CLAIM', {
+                    'key': key.to_dict(),
+                    'task_id': task[0],
+                    'start': task[1],
+                    'end': task[2],
+                })
+                if self.robot in recv:
+                    self._publish_env(self.res_pub, 'GRANT', {
+                        'key': key.to_dict(),
+                        'task_id': task[0],
+                        'voter': self.robot,
+                        'voter_boot_id': self.boot_id,
+                        'claim_digest': recv[self.robot].claim_digest,
+                    })
+            return
+
+        # BUG-017: Wait for enough live peers to form quorum before proposing CLAIM
+        alive_peers = sum(
+            1 for r in self.rounds.names
+            if r != self.robot and self.peer_tracker.is_alive(r, now_mono)
+        )
+        if alive_peers + 1 < self.table.quorum:
+            self.get_logger().info(
+                f'[{self.robot}] waiting for peers ({alive_peers + 1}/{self.table.quorum} alive) before claiming',
+                throttle_duration_sec=5.)
             return
 
         # Otherwise pick best available strip and propose CLAIM
@@ -684,6 +745,7 @@ class Agent(Node):
         self.async_claim_key = key
         self.async_claim_task = t_obj
         self.async_exec_waypoints = [winner.start] if winner.start == winner.end else [winner.start, winner.end]
+        self.last_claim_tx_mono = now_mono
         self._publish_env(self.res_pub, 'CLAIM', {
             'key': key.to_dict(),
             'task_id': t_obj[0],

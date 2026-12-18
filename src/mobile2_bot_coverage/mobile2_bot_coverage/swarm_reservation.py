@@ -403,11 +403,17 @@ class ReservationTable:
         return True
 
     def expire(self, now: float) -> list[tuple[ClaimKey, str]]:
-        """Expire un-granted PROPOSING claims; GRANTED/COMMITTED/EXECUTING never release unilaterally."""
+        """Expire un-quorumed local proposals safely; peer GRANTED/COMMITTED/EXECUTING never release unilaterally."""
         actions = []
         for key, res in list(self.reservations.items()):
+            only_self_voted = (
+                self.quorum >= 2
+                and self.local_robot_id is not None
+                and key.owner == self.local_robot_id
+                and set(res.grant_records.keys()).issubset({self.local_robot_id})
+            )
             if res.state == ReservationState.PROPOSING and (now - res.created_at) > self.claim_timeout:
-                if not res.grant_records:
+                if not res.grant_records or only_self_voted:
                     res.state = ReservationState.RELEASED
                     self.closed_keys[key] = 'WITHDRAWN'
                     self.issued_grants.pop(key, None)
@@ -417,6 +423,12 @@ class ReservationTable:
                     res.state = ReservationState.QUARANTINED
                     self.quarantined_tasks.add(res.task_id)
                     actions.append((key, 'QUARANTINED'))
+            elif res.state == ReservationState.GRANTED and only_self_voted and (now - res.created_at) > self.claim_timeout:
+                res.state = ReservationState.RELEASED
+                self.closed_keys[key] = 'WITHDRAWN'
+                self.issued_grants.pop(key, None)
+                self.received_grants.pop(key, None)
+                actions.append((key, 'WITHDRAWN'))
             elif res.state in (
                 ReservationState.GRANTED,
                 ReservationState.COMMITTED,
