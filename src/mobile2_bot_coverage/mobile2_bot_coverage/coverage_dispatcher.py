@@ -62,8 +62,11 @@ class RobotNavHandle:
         self.last_status = None
         self.goal_sent_wall = 0.0
         self.cooldown_until = 0.0
+        self.goal_seq = 0
 
     def send_goal(self, pose_stamped, idx):
+        self.goal_seq += 1
+        seq = self.goal_seq
         goal_msg = NavigateToPose.Goal()
         goal_msg.pose = pose_stamped
         self.current_idx = idx
@@ -73,9 +76,11 @@ class RobotNavHandle:
         self.goal_sent_wall = time.time()
         self.busy = True
         self.send_future = self.client.send_goal_async(goal_msg)
-        self.send_future.add_done_callback(self._on_goal_response)
+        self.send_future.add_done_callback(lambda fut, s=seq: self._on_goal_response(fut, s))
 
-    def _on_goal_response(self, future):
+    def _on_goal_response(self, future, seq=None):
+        if seq is not None and seq != self.goal_seq:
+            return
         try:
             goal_handle = future.result()
         except Exception as exc:
@@ -92,9 +97,11 @@ class RobotNavHandle:
 
         self.goal_handle = goal_handle
         self.result_future = goal_handle.get_result_async()
-        self.result_future.add_done_callback(self._on_result)
+        self.result_future.add_done_callback(lambda fut, s=seq: self._on_result(fut, s))
 
-    def _on_result(self, future):
+    def _on_result(self, future, seq=None):
+        if seq is not None and seq != self.goal_seq:
+            return
         try:
             res = future.result()
             self.last_status = res.status
@@ -153,6 +160,7 @@ class MultiRobotDispatcher(Node):
         self.zone_bounds = {}
         self.robot_phase = {}
         self.queued_cleanup_goals = {}
+        self.queued_lane_handoff = {}
         self.cleanup_tried = set()
         self.perim_tried = set()
         self.perim_entry_attempts = {}
@@ -175,6 +183,7 @@ class MultiRobotDispatcher(Node):
             self.x_dirs[r] = 1
             self.robot_phase[r] = 'PASS1_H'
             self.queued_cleanup_goals[r] = None
+            self.queued_lane_handoff[r] = None
             dx, dy, dyaw, dhalf = DEFAULT_DOCKS.get(r, (0.0, 0.0, 0.0, self.dock_half_size))
             self.dock_stations[r] = (dx, dy, dyaw, self.dock_half_size if self.dock_half_size > 0 else dhalf)
             self.dock_retries[r] = 0
@@ -996,8 +1005,30 @@ class MultiRobotDispatcher(Node):
                     break
                 pos_free += 1
                 s += 1
-            sweep_map[robot_name] = 1 if pos_free >= neg_free else -1
+            new_dir = 1 if pos_free >= neg_free else -1
+            sweep_map[robot_name] = new_dir
             step_map[robot_name] = 1 if chosen_lane > start_lane else -1
+
+            # Combine lane-entry turn + full lane sweep into a single non-stop NavigateThroughPoses arc
+            if abs(chosen_lane - start_lane) <= 8:
+                far_idx = self._scan_axis_lane_segment(
+                    axis, chosen_cx, chosen_cy, new_dir, width, height, y_lo, y_hi,
+                    target_data, safe_mask, reserved, blacklisted, other_indices, other_poses,
+                    min_steps=14, max_steps=160, min_g_sep=min_g_sep, min_r_sep=min_r_sep
+                )
+                if far_idx is not None:
+                    fcx, fcy = far_idx % width, far_idx // width
+                    seg_cells = abs(fcx - chosen_cx) if axis == 'h' else abs(fcy - chosen_cy)
+                    if seg_cells >= 14:
+                        mid_off = min(13, seg_cells - 4)
+                        mx = (chosen_cx + new_dir * mid_off) if axis == 'h' else chosen_cx
+                        my = chosen_cy if axis == 'h' else (chosen_cy + new_dir * mid_off)
+                        mid_idx = my * width + mx
+                        if (
+                            safe_mask[mid_idx]
+                            and ((mx - start_cx) ** 2 + (my - start_cy) ** 2) * (res * res) >= 0.36
+                        ):
+                            return [mid_idx, far_idx]
 
         return chosen_idx
 
@@ -1280,6 +1311,15 @@ class MultiRobotDispatcher(Node):
 
         return None
 
+    def _make_lane_goal_or_poses(self, robot_name, res_idx, robot_pose_xy):
+        if isinstance(res_idx, list):
+            mid_idx, far_idx = res_idx[0], res_idx[1]
+            p_mid = self._make_goal_pose(mid_idx, robot_pose_xy)
+            self.queued_lane_handoff[robot_name] = (mid_idx, far_idx)
+            return p_mid, mid_idx
+        self.queued_lane_handoff[robot_name] = None
+        return self._make_goal_pose(res_idx, robot_pose_xy), res_idx
+
     def get_next_goal(self, robot_name, robot_pose_xy, other_indices=None, other_poses=None):
         with self.lock:
             if (
@@ -1321,9 +1361,10 @@ class MultiRobotDispatcher(Node):
                     turn_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=strict
                 )
                 if idx is not None:
+                    goal_obj, res_id = self._make_lane_goal_or_poses(robot_name, idx, robot_pose_xy)
                     with self.lock:
-                        self.reserved_indices.add(idx)
-                    return self._make_goal_pose(idx, robot_pose_xy), idx
+                        self.reserved_indices.add(res_id)
+                    return goal_obj, res_id
             self.robot_phase[robot_name] = 'PASS2_V'
             self.prev_pass2_poses[robot_name] = robot_pose_xy
             self.get_logger().info(f'{self.handles[robot_name].name} Pass 1 (Horizontal) complete -> starting Pass 2 (Vertical).')
@@ -1338,9 +1379,10 @@ class MultiRobotDispatcher(Node):
                     turn_mask, reserved, blacklisted, other_indices, other_poses, strict_peers=strict
                 )
                 if idx is not None:
+                    goal_obj, res_id = self._make_lane_goal_or_poses(robot_name, idx, robot_pose_xy)
                     with self.lock:
-                        self.reserved_indices.add(idx)
-                    return self._make_goal_pose(idx, robot_pose_xy), idx
+                        self.reserved_indices.add(res_id)
+                    return goal_obj, res_id
             self.robot_phase[robot_name] = 'PASS2_V_ASSIST'
             self.get_logger().info(f'{self.handles[robot_name].name} home vertical pass complete -> assisting distant lanes.')
             phase = 'PASS2_V_ASSIST'
@@ -1355,9 +1397,10 @@ class MultiRobotDispatcher(Node):
                     strict_peers=True, assist_mode=True
                 )
                 if idx is not None:
+                    goal_obj, res_id = self._make_lane_goal_or_poses(robot_name, idx, robot_pose_xy)
                     with self.lock:
-                        self.reserved_indices.add(idx)
-                    return self._make_goal_pose(idx, robot_pose_xy), idx
+                        self.reserved_indices.add(res_id)
+                    return goal_obj, res_id
             self.robot_phase[robot_name] = 'PERIM_PASS'
             self.get_logger().info(f'{self.handles[robot_name].name} vertical pass complete -> starting Perimeter/Pillar contour pass.')
             phase = 'PERIM_PASS'
@@ -1546,6 +1589,23 @@ class MultiRobotDispatcher(Node):
             return phase == 'DOCKED'
 
         if handle.busy:
+            handoff = self.queued_lane_handoff.get(robot_name)
+            if handoff is not None and handle.current_idx == handoff[0]:
+                live_now = self._get_live_pose_xy(robot_name)
+                if live_now is not None:
+                    mid_pose = self.index_to_pose(handoff[0])
+                    if math.hypot(live_now[0] - mid_pose.pose.position.x, live_now[1] - mid_pose.pose.position.y) <= 0.42:
+                        far_idx = handoff[1]
+                        self.queued_lane_handoff[robot_name] = None
+                        self.release_reservation(handoff[0])
+                        with self.lock:
+                            self.reserved_indices.add(far_idx)
+                        far_pose = self._make_goal_pose(far_idx, live_now)
+                        self.get_logger().info(
+                            f'{handle.name} [{phase}] -> ArcHandoff ({far_pose.pose.position.x:.2f}, {far_pose.pose.position.y:.2f})'
+                        )
+                        handle.send_goal(far_pose, far_idx)
+                        return False
             timeout_wall = 45.0 if phase == 'DOCKING_NAV' else 26.0
             if time.time() - handle.goal_sent_wall > timeout_wall:
                 self.get_logger().warn(f'{handle.name} goal timed out (>{timeout_wall:.0f}s), canceling.')
@@ -1555,6 +1615,7 @@ class MultiRobotDispatcher(Node):
                     with self.lock:
                         self._blacklist_patch(handle.current_idx, radius_cells=6)
                 handle.current_idx = None
+                self.queued_lane_handoff[robot_name] = None
                 self.sweep_dirs[robot_name] = -self.sweep_dirs.get(robot_name, 1)
                 self.v_sweep_dirs[robot_name] = -self.v_sweep_dirs.get(robot_name, 1)
                 handle.busy = False
@@ -1605,6 +1666,7 @@ class MultiRobotDispatcher(Node):
                 self.sweep_dirs[robot_name] = -self.sweep_dirs.get(robot_name, 1)
                 self.v_sweep_dirs[robot_name] = -self.v_sweep_dirs.get(robot_name, 1)
                 self.queued_cleanup_goals[robot_name] = None
+                self.queued_lane_handoff[robot_name] = None
                 handle.cooldown_until = time.time() + 0.4
                 self._same_goal_streak[robot_name] = 0
             elif handle.last_status == GoalStatus.STATUS_SUCCEEDED:
@@ -1645,8 +1707,9 @@ class MultiRobotDispatcher(Node):
             if not self._is_tf_fresh(robot_name, min_margin_sec=0.25):
                 self._refresh_amcl_tf(robot_name)
             cur_phase = self.robot_phase.get(robot_name, 'PASS1_H')
+            tag = 'ArcEntry' if self.queued_lane_handoff.get(robot_name) is not None else 'Goal'
             self.get_logger().info(
-                f'{handle.name} [{cur_phase}] -> Goal ({goal.pose.position.x:.2f}, {goal.pose.position.y:.2f})'
+                f'{handle.name} [{cur_phase}] -> {tag} ({goal.pose.position.x:.2f}, {goal.pose.position.y:.2f})'
             )
             handle.send_goal(goal, idx)
             return False
