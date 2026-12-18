@@ -245,19 +245,17 @@ class MultiRobotDispatcher(Node):
                     unconfigured_since = None
                     if inactive_since is None:
                         inactive_since = time.time()
-                    elif time.time() - inactive_since > 8.0:
-                        self.get_logger().warn(f'{node_base} stuck inactive >8s, requesting ACTIVATE...')
-                        creq = ChangeState.Request()
-                        creq.transition.id = Transition.TRANSITION_ACTIVATE
-                        self._call_sync_short(change_client, creq, timeout_sec=2.0)
+                    elif time.time() - inactive_since > 6.0:
+                        self.get_logger().warn(f'{node_base} stuck inactive >6s, recovering full stack...')
+                        self._recover_stack_direct(node_base)
                         inactive_since = time.time()
                 elif state == 'unconfigured':
                     inactive_since = None
                     if unconfigured_since is None:
                         unconfigured_since = time.time()
-                    elif time.time() - unconfigured_since > 10.0:
+                    elif time.time() - unconfigured_since > 8.0:
                         self.get_logger().warn(
-                            f'{node_base} stuck unconfigured >10s, recovering stack directly...'
+                            f'{node_base} stuck unconfigured >8s, recovering stack directly...'
                         )
                         self._recover_stack_direct(node_base)
                         unconfigured_since = time.time()
@@ -278,6 +276,8 @@ class MultiRobotDispatcher(Node):
             services.append(f'/{r}/bt_navigator/get_state')
         for srv in services:
             self._wait_for_lifecycle_active(srv)
+        for r in self.robots:
+            self._recover_stack_direct(f'/{r}/bt_navigator')
 
         while rclpy.ok():
             if all(h.client.wait_for_server(timeout_sec=1.0) for h in self.handles.values()):
