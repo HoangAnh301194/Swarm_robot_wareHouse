@@ -196,6 +196,25 @@ class TestSwarmLifecycle(unittest.TestCase):
             node.nav.futures[-1].resolve(exc=RuntimeError('dds error'))
             self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
             self.assertTrue(node.busy)
+
+            # E3.2: STATUS_UNKNOWN -> RECOVERY_REQUIRED
+            node.action_state = 'EXECUTING'
+            node.busy = True
+            node._action_gen += 1
+            res_fut = Mock()
+            res_fut.result.return_value = Mock(status=0)  # GoalStatus.STATUS_UNKNOWN
+            node.result(res_fut, gen=node._action_gen)
+            self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
+            self.assertTrue(node.busy)
+
+            # E3.2: synchronous send_goal_async exception -> RECOVERY_REQUIRED
+            node.action_state = 'IDLE'
+            node.busy = False
+            node.queue = [105]
+            node.nav.send_goal_async = Mock(side_effect=RuntimeError('sync dds error'))
+            node.send((0.5, 0.5))
+            self.assertEqual(node.action_state, 'RECOVERY_REQUIRED')
+            self.assertTrue(node.busy)
         finally:
             node.destroy_node()
 

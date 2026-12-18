@@ -62,6 +62,7 @@ def _launch_setup(context, *args, **kwargs):
 
     cyclone_uri = f"file://{os.path.join(pkg_share, 'config', 'cyclonedds_local.xml')}"
     mode = LaunchConfiguration('coordination_mode').perform(context)
+    auction_mode = LaunchConfiguration('auction_mode').perform(context)
     if mode == 'distributed':
         if num_robots != len(robot_names):
             raise ValueError('Distributed mode supports 1-4 initial robots')
@@ -74,7 +75,8 @@ def _launch_setup(context, *args, **kwargs):
                     namespace=name, name='swarm_agent', output='screen',
                     remappings=[('tf', '/tf'), ('tf_static', '/tf_static')],
                     parameters=[{'robot': name, 'robots': robot_names,
-                                 'session': session, 'use_sim_time': use_sim_time_bool}],
+                                 'session': session, 'auction_mode': auction_mode,
+                                 'use_sim_time': use_sim_time_bool}],
                 ) for name in robot_names
             ],
         )
@@ -174,6 +176,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('coordination_mode', default_value='centralized',
                               choices=['centralized', 'distributed']),
+        DeclareLaunchArgument('auction_mode', default_value='synchronous',
+                              choices=['synchronous', 'asynchronous']),
         DeclareLaunchArgument('num_robots', default_value='2', description='Number of robots (1-4)'),
         DeclareLaunchArgument('map_profile', default_value='room', description='Map profile: room or small'),
         DeclareLaunchArgument('world', default_value='', description='Optional override path to Gazebo world SDF'),

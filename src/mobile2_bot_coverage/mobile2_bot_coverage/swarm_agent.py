@@ -26,6 +26,9 @@ class Agent(Node):
         super().__init__('swarm_agent')
         self.robot = self.declare_parameter('robot', '').value
         self.session = self.declare_parameter('session', '').value
+        self.auction_mode = self.declare_parameter('auction_mode', 'synchronous').value
+        if self.auction_mode not in ('synchronous', 'asynchronous'):
+            raise ValueError(f'invalid auction_mode: {self.auction_mode}')
         names = self.declare_parameter('robots', ['robot1']).value
         if not self.session or self.robot not in names or len(set(names)) != len(names):
             raise ValueError('invalid session or roster')
@@ -195,7 +198,12 @@ class Agent(Node):
                 f'[{self.robot}] round={self.current_task[0] if self.current_task else -1} '
                 f'strip={self.current_task[1] if self.current_task else -1} '
                 f'wp={self.current_wp} status=TIMEOUT_CANCELING')
-            self.goal.cancel_goal_async()
+            try:
+                self.goal.cancel_goal_async()
+            except Exception as exc:
+                self.get_logger().warn(f'[{self.robot}] cancel_goal_async comm error: {exc}')
+                self._action_gen += 1
+                self._enter_recovery('COMM_ERROR')
         elif self.action_state == 'CANCELING' and now_mono > self.cancel_deadline:
             self._action_gen += 1
             self._enter_recovery('CANCEL_TIMEOUT')
@@ -276,7 +284,12 @@ class Agent(Node):
         gen = self._action_gen
         self.accept_deadline = time.monotonic() + 5.0
         self.cancel_reason = None
-        self.nav.send_goal_async(request).add_done_callback(lambda f, g=gen: self.accepted(f, g))
+        try:
+            self.nav.send_goal_async(request).add_done_callback(lambda f, g=gen: self.accepted(f, g))
+        except Exception as exc:
+            self.get_logger().warn(f'[{self.robot}] send_goal_async sync comm error: {exc}')
+            self._action_gen += 1
+            self._enter_recovery('COMM_ERROR')
 
     def _enter_recovery(self, reason):
         r_idx = self.current_task[0] if self.current_task else -1
@@ -333,7 +346,9 @@ class Agent(Node):
         elif status == GoalStatus.STATUS_ABORTED:
             label = 'ABORTED'
         else:
-            label = f'STATUS_{status}'
+            self._action_gen += 1
+            self._enter_recovery(f'UNKNOWN_STATUS_{status}')
+            return
         self.done(label)
 
     def done(self, status_label):

@@ -56,6 +56,34 @@ class Bid:
     cost_ms: int
 
 
+@dataclass(frozen=True)
+class GrantRecord:
+    voter: str
+    voter_boot_id: str
+    key: ClaimKey
+    task_id: int
+    claim_digest: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'voter': self.voter,
+            'voter_boot_id': self.voter_boot_id,
+            'key': self.key.to_dict(),
+            'task_id': self.task_id,
+            'claim_digest': self.claim_digest,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> 'GrantRecord':
+        return cls(
+            voter=str(data['voter']),
+            voter_boot_id=str(data['voter_boot_id']),
+            key=ClaimKey.from_dict(data['key']),
+            task_id=int(data['task_id']),
+            claim_digest=str(data['claim_digest']),
+        )
+
+
 @dataclass
 class PeerState:
     robot_id: str
@@ -201,15 +229,21 @@ class PeerTracker:
     def __init__(self, roster: set[str] | frozenset[str]):
         self.roster = frozenset(roster)
         self.peers: dict[str, PeerState] = {}
+        self.retired_boots: dict[str, set[str]] = {}
         self.seen_events: set[str] = set()
         self.reconciled_boots: set[tuple[str, str]] = set()
 
     def update_status(self, sender: str, boot_id: str, seq: int, payload: dict[str, Any], now_mono: float) -> bool:
         if sender not in self.roster:
             return False
-        prev = self.peers.get(sender)
-        if prev is not None and prev.boot_id == boot_id and seq <= prev.seq:
+        if boot_id in self.retired_boots.get(sender, ()):
             return False
+        prev = self.peers.get(sender)
+        if prev is not None:
+            if prev.boot_id == boot_id and seq <= prev.seq:
+                return False
+            if prev.boot_id != boot_id:
+                self.retired_boots.setdefault(sender, set()).add(prev.boot_id)
         self.peers[sender] = PeerState(
             robot_id=sender,
             boot_id=boot_id,

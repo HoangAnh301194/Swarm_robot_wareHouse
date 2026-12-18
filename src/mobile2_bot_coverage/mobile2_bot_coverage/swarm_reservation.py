@@ -1,14 +1,15 @@
-"""Pure Python quorum-based reservation table with lease, quarantine, and persistence."""
+"""Pure Python quorum-based reservation table with GrantRecord verification, lease, quarantine, and persistence."""
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
 
 from .swarm_auction import conflicts as strip_conflicts
-from .swarm_protocol import ClaimKey, compute_claim_digest
+from .swarm_protocol import PROTOCOL_VERSION, ClaimKey, GrantRecord, compute_claim_digest
 
 
 class ReservationState(Enum):
-    PENDING = auto()
+    PROPOSING = auto()
+    GRANTED = auto()
     COMMITTED = auto()
     EXECUTING = auto()
     QUARANTINED = auto()
@@ -23,6 +24,7 @@ class Reservation:
     end: int
     state: ReservationState
     voters: set[str] = field(default_factory=set)
+    grant_records: dict[str, GrantRecord] = field(default_factory=dict)
     last_renewed: float = 0.0
     renewal_seq: int = 0
     created_at: float = 0.0
@@ -41,6 +43,7 @@ class ReservationTable:
         claim_timeout: float = 1.0,
         stale_timeout: float = 6.0,
         clearance: float = 0.65,
+        is_restart: bool = False,
     ):
         self.roster = frozenset(roster)
         self.quorum = len(self.roster) // 2 + 1
@@ -57,13 +60,17 @@ class ReservationTable:
         self.failures: dict[int, int] = {}
         self.quarantined_tasks: set[int] = set()
         self.voted_for_local: dict[ClaimKey, str] = {}
-        self.reconciled: bool = True
+        self.reconciled: bool = not bool(is_restart)
+
+    def complete_reconciliation(self) -> None:
+        self.reconciled = True
 
     def active_entries(self) -> list[Reservation]:
         return [
             r for r in self.reservations.values()
             if r.state in (
-                ReservationState.PENDING,
+                ReservationState.PROPOSING,
+                ReservationState.GRANTED,
                 ReservationState.COMMITTED,
                 ReservationState.EXECUTING,
                 ReservationState.QUARANTINED,
@@ -83,16 +90,18 @@ class ReservationTable:
         return False
 
     def request(self, key: ClaimKey, task_id: int, start: int, end: int, now: float) -> Reservation | None:
-        if key.owner not in self.roster:
+        if not self.reconciled or key.owner not in self.roster:
             return None
         if key in self.closed_keys:
             return None
         if key in self.reservations:
             return self.reservations[key]
-        # One owner may hold at most one active pending/committed/executing reservation.
         for r in self.active_entries():
             if r.key.owner == key.owner and r.state in (
-                ReservationState.PENDING, ReservationState.COMMITTED, ReservationState.EXECUTING
+                ReservationState.PROPOSING,
+                ReservationState.GRANTED,
+                ReservationState.COMMITTED,
+                ReservationState.EXECUTING,
             ):
                 return None
         if self.conflicts(task_id, start, end):
@@ -103,8 +112,9 @@ class ReservationTable:
             task_id=int(task_id),
             start=int(start),
             end=int(end),
-            state=ReservationState.PENDING,
+            state=ReservationState.PROPOSING,
             voters=set(),
+            grant_records={},
             last_renewed=float(now),
             created_at=float(now),
             digest=digest,
@@ -121,11 +131,12 @@ class ReservationTable:
         voter: str,
         now: float,
         claim_digest: str | None = None,
-    ) -> tuple[bool, str]:
+        voter_boot_id: str = 'boot_default',
+    ) -> tuple[bool, GrantRecord | str]:
         """Voter grants a claim if reconciled, not closed, and no conflicting active/granted claim."""
         if not self.reconciled:
             return False, 'not_reconciled'
-        if voter not in self.roster or key.owner not in self.roster:
+        if voter not in self.roster or key.owner not in self.roster or not voter_boot_id:
             return False, 'invalid_roster'
         if key in self.closed_keys:
             return False, 'claim_closed'
@@ -135,10 +146,12 @@ class ReservationTable:
 
         res = self.reservations.get(key)
         if res is None:
-            # Check owner uniqueness and geometric conflict before recording external grant
             for active in self.active_entries():
                 if active.key.owner == key.owner and active.state in (
-                    ReservationState.PENDING, ReservationState.COMMITTED, ReservationState.EXECUTING
+                    ReservationState.PROPOSING,
+                    ReservationState.GRANTED,
+                    ReservationState.COMMITTED,
+                    ReservationState.EXECUTING,
                 ):
                     return False, 'owner_busy'
             if self.conflicts(task_id, start, end):
@@ -148,49 +161,105 @@ class ReservationTable:
                 task_id=int(task_id),
                 start=int(start),
                 end=int(end),
-                state=ReservationState.PENDING,
+                state=ReservationState.GRANTED,
                 voters=set(),
+                grant_records={},
                 last_renewed=float(now),
                 created_at=float(now),
                 digest=digest,
             )
             self.reservations[key] = res
-        elif res.state == ReservationState.RELEASED or res.state == ReservationState.QUARANTINED:
-            return False, 'not_pending'
+        elif res.state in (ReservationState.RELEASED, ReservationState.QUARANTINED):
+            return False, 'not_grantable'
         elif res.digest != digest:
             return False, 'digest_mismatch'
+        elif res.state == ReservationState.PROPOSING:
+            res.state = ReservationState.GRANTED
 
-        # Distinct voter counting: duplicate GRANT from same voter is idempotent
+        rec = GrantRecord(
+            voter=voter,
+            voter_boot_id=str(voter_boot_id),
+            key=key,
+            task_id=int(task_id),
+            claim_digest=digest,
+        )
         res.voters.add(voter)
+        res.grant_records[voter] = rec
         self.voted_for_local[key] = digest
-        return True, digest
+        return True, rec
 
-    def commit(self, key: ClaimKey, task_id: int, start: int, end: int, grants: set[str] | list[str], now: float) -> bool:
+    def commit(
+        self,
+        key: ClaimKey,
+        task_id: int,
+        start: int,
+        end: int,
+        grants: list[GrantRecord] | tuple[GrantRecord, ...],
+        now: float,
+    ) -> bool:
         if key in self.closed_keys:
             return False
-        res = self.reservations.get(key)
-        if res is None:
-            return False
-        if res.state in (ReservationState.QUARANTINED, ReservationState.RELEASED):
-            return False
         digest = compute_claim_digest(self.session, self.map_key, key, task_id, start, end)
-        if res.digest != digest:
+
+        verified: dict[str, GrantRecord] = {}
+        for g in grants:
+            if not isinstance(g, GrantRecord):
+                return False
+            if g.voter not in self.roster or not g.voter_boot_id:
+                continue
+            if g.key != key or g.task_id != task_id or g.claim_digest != digest:
+                continue
+            verified[g.voter] = g
+
+        if len(verified) < self.quorum:
             return False
-        distinct_grants = {v for v in grants if v in self.roster}
-        res.voters.update(distinct_grants)
-        if len(res.voters) < self.quorum:
-            return False
-        # Verify no other committed/executing reservation conflicts
+
+        res = self.reservations.get(key)
+        if res is not None:
+            if res.state in (ReservationState.QUARANTINED, ReservationState.RELEASED):
+                return False
+            if res.digest != digest:
+                return False
+            if res.state in (ReservationState.COMMITTED, ReservationState.EXECUTING):
+                # Idempotent: preserve EXECUTING without downgrading to COMMITTED
+                res.grant_records.update(verified)
+                res.voters.update(verified.keys())
+                return True
+
+        # Verify no other committed/executing/quarantined reservation conflicts
         for other in self.active_entries():
             if other.key == key:
                 continue
-            if other.state in (ReservationState.COMMITTED, ReservationState.EXECUTING, ReservationState.QUARANTINED):
+            if other.state in (
+                ReservationState.GRANTED,
+                ReservationState.COMMITTED,
+                ReservationState.EXECUTING,
+                ReservationState.QUARANTINED,
+            ):
                 if other.task_id == task_id or strip_conflicts(
                     self.floor, (task_id, start, end), (other.task_id, other.start, other.end), self.clearance
                 ):
                     return False
-        res.state = ReservationState.COMMITTED
-        res.last_renewed = float(now)
+
+        if res is None:
+            res = Reservation(
+                key=key,
+                task_id=int(task_id),
+                start=int(start),
+                end=int(end),
+                state=ReservationState.COMMITTED,
+                voters=set(verified.keys()),
+                grant_records=dict(verified),
+                last_renewed=float(now),
+                created_at=float(now),
+                digest=digest,
+            )
+            self.reservations[key] = res
+        else:
+            res.grant_records.update(verified)
+            res.voters.update(verified.keys())
+            res.state = ReservationState.COMMITTED
+            res.last_renewed = float(now)
         return True
 
     def start_executing(self, key: ClaimKey, now: float) -> bool:
@@ -213,7 +282,22 @@ class ReservationTable:
         res.last_renewed = float(now)
         return True
 
-    def release(self, key: ClaimKey, outcome: str, now: float, event_id: str | None = None) -> bool:
+    def _recompute_quarantined_tasks(self) -> None:
+        self.quarantined_tasks = {
+            r.task_id for r in self.reservations.values()
+            if r.state == ReservationState.QUARANTINED
+        }
+
+    def release(
+        self,
+        key: ClaimKey,
+        outcome: str,
+        now: float,
+        event_id: str | None = None,
+        sender: str | None = None,
+    ) -> bool:
+        if sender is not None and sender != key.owner:
+            return False
         if event_id is not None:
             if event_id in self.seen_events:
                 return False
@@ -222,13 +306,13 @@ class ReservationTable:
             return False
         res = self.reservations.get(key)
         if res is None:
-            # Record tombstone so delayed COMMIT/GRANT cannot resurrect it
             self.closed_keys[key] = outcome
             return False
         res.state = ReservationState.RELEASED
         res.last_renewed = float(now)
         self.closed_keys[key] = outcome
         self.voted_for_local.pop(key, None)
+        self._recompute_quarantined_tasks()
         if outcome == 'FAILED':
             self.failures[res.task_id] = self.failures.get(res.task_id, 0) + 1
         return True
@@ -242,15 +326,24 @@ class ReservationTable:
         return True
 
     def expire(self, now: float) -> list[tuple[ClaimKey, str]]:
-        """Expire timed-out PENDING claims (withdrawn) and stale COMMITTED/EXECUTING leases (quarantined)."""
+        """Expire un-granted PROPOSING claims; GRANTED/COMMITTED/EXECUTING never release unilaterally."""
         actions = []
         for key, res in list(self.reservations.items()):
-            if res.state == ReservationState.PENDING and (now - res.created_at) > self.claim_timeout:
-                res.state = ReservationState.RELEASED
-                self.closed_keys[key] = 'WITHDRAWN'
-                self.voted_for_local.pop(key, None)
-                actions.append((key, 'WITHDRAWN'))
-            elif res.state in (ReservationState.COMMITTED, ReservationState.EXECUTING):
+            if res.state == ReservationState.PROPOSING and (now - res.created_at) > self.claim_timeout:
+                if not res.grant_records:
+                    res.state = ReservationState.RELEASED
+                    self.closed_keys[key] = 'WITHDRAWN'
+                    self.voted_for_local.pop(key, None)
+                    actions.append((key, 'WITHDRAWN'))
+                else:
+                    res.state = ReservationState.QUARANTINED
+                    self.quarantined_tasks.add(res.task_id)
+                    actions.append((key, 'QUARANTINED'))
+            elif res.state in (
+                ReservationState.GRANTED,
+                ReservationState.COMMITTED,
+                ReservationState.EXECUTING,
+            ):
                 if (now - res.last_renewed) > self.stale_timeout:
                     res.state = ReservationState.QUARANTINED
                     self.quarantined_tasks.add(res.task_id)
@@ -259,12 +352,22 @@ class ReservationTable:
 
     def has_incomplete_work(self) -> bool:
         return any(
-            r.state in (ReservationState.PENDING, ReservationState.COMMITTED, ReservationState.EXECUTING)
+            r.state in (
+                ReservationState.PROPOSING,
+                ReservationState.GRANTED,
+                ReservationState.COMMITTED,
+                ReservationState.EXECUTING,
+                ReservationState.QUARANTINED,
+            )
             for r in self.reservations.values()
         )
 
     def snapshot(self) -> dict[str, Any]:
         return {
+            'version': PROTOCOL_VERSION,
+            'session': self.session,
+            'map_key': self.map_key,
+            'roster': sorted(self.roster),
             'reservations': [
                 {
                     'key': r.key.to_dict(),
@@ -273,6 +376,7 @@ class ReservationTable:
                     'end': r.end,
                     'state': r.state.name,
                     'voters': sorted(r.voters),
+                    'grant_records': [g.to_dict() for g in r.grant_records.values()],
                     'last_renewed': r.last_renewed,
                     'renewal_seq': r.renewal_seq,
                     'created_at': r.created_at,
@@ -287,10 +391,20 @@ class ReservationTable:
             'voted_for_local': [{'key': k.to_dict(), 'digest': v} for k, v in self.voted_for_local.items()],
         }
 
-    def restore(self, snap: dict[str, Any]) -> None:
+    def restore(self, snap: dict[str, Any]) -> bool:
+        if not isinstance(snap, dict):
+            return False
+        if (
+            snap.get('version') != PROTOCOL_VERSION
+            or snap.get('session') != self.session
+            or snap.get('map_key') != self.map_key
+            or frozenset(snap.get('roster', ())) != self.roster
+        ):
+            return False
         self.reservations.clear()
         for item in snap['reservations']:
             k = ClaimKey.from_dict(item['key'])
+            recs = {g['voter']: GrantRecord.from_dict(g) for g in item.get('grant_records', [])}
             self.reservations[k] = Reservation(
                 key=k,
                 task_id=int(item['task_id']),
@@ -298,6 +412,7 @@ class ReservationTable:
                 end=int(item['end']),
                 state=ReservationState[item['state']],
                 voters=set(item['voters']),
+                grant_records=recs,
                 last_renewed=float(item['last_renewed']),
                 renewal_seq=int(item['renewal_seq']),
                 created_at=float(item['created_at']),
@@ -306,6 +421,7 @@ class ReservationTable:
         self.closed_keys = {ClaimKey.from_dict(x['key']): x['outcome'] for x in snap['closed_keys']}
         self.seen_events = set(snap['seen_events'])
         self.failures = {int(k): int(v) for k, v in snap['failures'].items()}
-        self.quarantined_tasks = set(snap['quarantined_tasks'])
+        self._recompute_quarantined_tasks()
         self.voted_for_local = {ClaimKey.from_dict(x['key']): x['digest'] for x in snap['voted_for_local']}
         self.reconciled = True
+        return True
