@@ -1,6 +1,6 @@
 # CURRENT STATUS — Multi-AMR Coverage System
 
-**Cập nhật lần cuối:** 2026-12-17  
+**Cập nhật lần cuối:** 2026-12-18  
 **Branch:** `fix/baseline-bringup`
 
 | ID | Hạng mục | Trạng thái | Ghi chú thực tế |
@@ -22,3 +22,4 @@
 | P15 | Coverage Dispatcher | PASS | Pure async `ActionClient`, readiness checks, patch blacklisting, tự kết thúc |
 | P16 | Autonomous Multi-AMR Coverage (2 robot) | PASS (96.20%) | `coverage_demo.launch.py` chạy tự động từ 0% tới `MISSION FINISHED` ở **96.20%** (`32,053 / 33,319` ô) |
 | P17 | Mở rộng 4-Robot Swarm (`swarm_4_demo.launch.py`) | SMOKE PASS | Đã kiểm chứng spawn 4 robot, `/robot1..4` AMCL + Nav2 active, điều phối goal và cả 4 robot di chuyển (`1.45% -> 8.69%` trong 65s); nghiệm thu full coverage để người dùng tự chạy |
+| P18 | Cấu hình Demo 3-Robot & Vẽ Quỹ Đạo (`swarm_3_demo.launch.py`) | SMOKE PASS | Spawn 3 robot (`robot1..3`), AMCL + Nav2 active, phát `/robot{1,2,3}/trajectory` (`nav_msgs/Path`) hiển thị trên `multi3_robot.rviz` (Đỏ/Xanh lá/Xanh dương), kiểm chứng 65s (`1.09% -> 4.88%`, 28/13/25 điểm quỹ đạo) |

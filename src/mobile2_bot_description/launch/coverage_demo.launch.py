@@ -25,7 +25,12 @@ def _launch_setup(context, *args, **kwargs):
     autostart = LaunchConfiguration('autostart')
     use_composition = LaunchConfiguration('use_composition')
 
-    rviz_name = 'multi4_robot.rviz' if num_robots > 2 else 'multi2_robot.rviz'
+    if num_robots <= 2:
+        rviz_name = 'multi2_robot.rviz'
+    elif num_robots == 3:
+        rviz_name = 'multi3_robot.rviz'
+    else:
+        rviz_name = 'multi4_robot.rviz'
     default_rviz = os.path.join(pkg_share, 'config', rviz_name)
 
     robots_launch_file = 'two_robots.launch.py' if num_robots == 2 else 'swarm_robots.launch.py'

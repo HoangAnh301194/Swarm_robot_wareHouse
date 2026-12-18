@@ -3,8 +3,10 @@ import rclpy
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
-from nav_msgs.msg import OccupancyGrid
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from rclpy.time import Time
+from nav_msgs.msg import OccupancyGrid, Path
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+import tf2_ros
 
 
 class CoverageGridServer(Node):
@@ -40,6 +42,18 @@ class CoverageGridServer(Node):
 
         self.pub = self.create_publisher(OccupancyGrid, '/coverage_grid', map_qos)
 
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.traj_pubs = {}
+        self.trajectories = {}
+        self.last_traj_xy = {}
+        for r in self.robots:
+            self.traj_pubs[r] = self.create_publisher(Path, f'/{r}/trajectory', map_qos)
+            path_msg = Path()
+            path_msg.header.frame_id = 'map'
+            self.trajectories[r] = path_msg
+            self.last_traj_xy[r] = None
+
         self.static_map_data = None
         self.coverage_data = None
         self.width = 0
@@ -49,6 +63,7 @@ class CoverageGridServer(Node):
         self.origin_y = 0.0
 
         self.create_timer(0.5, self.timer_callback)
+        self.create_timer(0.25, self.trajectory_timer_callback)
         self.get_logger().info(
             f'Coverage Grid Server Started for robots={self.robots} (use_sim_time=True). Waiting for /map...'
         )
@@ -71,6 +86,44 @@ class CoverageGridServer(Node):
 
     def _pose_cb(self, robot_name, msg):
         self.poses[robot_name] = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+
+    def _get_live_pose(self, robot_name):
+        try:
+            tf = self.tf_buffer.lookup_transform('map', f'{robot_name}base_link', Time())
+            t = tf.transform.translation
+            q = tf.transform.rotation
+            return (t.x, t.y, 0.0, q.x, q.y, q.z, q.w)
+        except Exception:
+            amcl_xy = self.poses.get(robot_name)
+            if amcl_xy is not None:
+                return (amcl_xy[0], amcl_xy[1], 0.0, 0.0, 0.0, 0.0, 1.0)
+            return None
+
+    def trajectory_timer_callback(self):
+        now = self.get_clock().now().to_msg()
+        for r in self.robots:
+            live = self._get_live_pose(r)
+            if live is None:
+                continue
+            x, y, z, qx, qy, qz, qw = live
+            last_xy = self.last_traj_xy[r]
+            path_msg = self.trajectories[r]
+            if last_xy is None or math.hypot(x - last_xy[0], y - last_xy[1]) >= 0.05:
+                ps = PoseStamped()
+                ps.header.frame_id = 'map'
+                ps.header.stamp = now
+                ps.pose.position.x = x
+                ps.pose.position.y = y
+                ps.pose.position.z = z
+                ps.pose.orientation.x = qx
+                ps.pose.orientation.y = qy
+                ps.pose.orientation.z = qz
+                ps.pose.orientation.w = qw
+                path_msg.poses.append(ps)
+                self.last_traj_xy[r] = (x, y)
+            if path_msg.poses:
+                path_msg.header.stamp = now
+                self.traj_pubs[r].publish(path_msg)
 
     def timer_callback(self):
         if self.coverage_data is None:

@@ -27,6 +27,15 @@ source ~/swarm_ws/install/setup.bash
 ros2 launch mobile2_bot_description coverage_demo.launch.py
 ```
 
+### Chế độ Demo 3-Robot Swarm (Khuyến nghị — kèm vẽ quỹ đạo trên RViz2):
+```bash
+export ROS_LOCALHOST_ONLY=1
+source /opt/ros/humble/setup.bash
+source ~/swarm_ws/install/setup.bash
+ros2 launch mobile2_bot_description swarm_3_demo.launch.py
+```
+*(RViz2 dùng `multi3_robot.rviz`, tự vẽ quỹ đạo thực tế `/{robot}/trajectory` với màu Đỏ / Xanh lá / Xanh dương cho `robot1` / `robot2` / `robot3`).*
+
 ### Chế độ 4-Robot Swarm (Mở rộng 4 AMR phối hợp trên bản đồ chung):
 ```bash
 export ROS_LOCALHOST_ONLY=1
