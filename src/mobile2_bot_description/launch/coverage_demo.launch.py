@@ -43,9 +43,10 @@ def _launch_setup(context, *args, **kwargs):
 
     spawn_delay = 9.0 if num_robots <= 2 else float(num_robots * 2.5 + 2.0)
 
-    fastdds_xml = os.path.join(pkg_share, 'config', 'fastdds_udp_only.xml')
+    cyclone_uri = f"file://{os.path.join(pkg_share, 'config', 'cyclonedds_local.xml')}"
     return [
-        SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_xml),
+        SetEnvironmentVariable('RMW_IMPLEMENTATION', 'rmw_cyclonedds_cpp'),
+        SetEnvironmentVariable('CYCLONEDDS_URI', cyclone_uri),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(pkg_share, 'launch', robots_launch_file)),
             launch_arguments=robots_args.items(),
@@ -109,7 +110,8 @@ def _launch_setup(context, *args, **kwargs):
                         'QT_QPA_PLATFORM': 'xcb',
                         'LIBGL_ALWAYS_SOFTWARE': '1',
                         'LP_NUM_THREADS': '1',
-                        'FASTRTPS_DEFAULT_PROFILES_FILE': fastdds_xml,
+                        'RMW_IMPLEMENTATION': 'rmw_cyclonedds_cpp',
+                        'CYCLONEDDS_URI': cyclone_uri,
                     },
                 ),
             ],
@@ -123,7 +125,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('num_robots', default_value='2', description='Number of robots (1-4)'),
-        DeclareLaunchArgument('use_composition', default_value='True', description='Use composed Nav2 containers'),
+        DeclareLaunchArgument('use_composition', default_value='False', description='Use composed Nav2 containers'),
         DeclareLaunchArgument('use_sim_time', default_value='true', description='Use Gazebo simulation clock'),
         DeclareLaunchArgument('gui', default_value='true', description='Launch Gazebo client GUI'),
         DeclareLaunchArgument('rviz', default_value='true', description='Launch RViz2 visualization'),

@@ -66,7 +66,7 @@ class CoverageGridServer(Node):
         self.last_pub_wall = 0.0
 
         self.create_timer(0.5, self.timer_callback)
-        self.create_timer(0.5, self.trajectory_timer_callback)
+        self.create_timer(0.15, self.trajectory_timer_callback)
         self.get_logger().info(
             f'Coverage Grid Server Started for robots={self.robots} (use_sim_time=True). Waiting for /map...'
         )
@@ -112,7 +112,7 @@ class CoverageGridServer(Node):
             x, y, z, qx, qy, qz, qw = live
             last_xy = self.last_traj_xy[r]
             path_msg = self.trajectories[r]
-            if last_xy is None or math.hypot(x - last_xy[0], y - last_xy[1]) >= 0.08:
+            if last_xy is None or math.hypot(x - last_xy[0], y - last_xy[1]) >= 0.05:
                 ps = PoseStamped()
                 ps.header.frame_id = 'map'
                 ps.header.stamp = now
@@ -164,7 +164,7 @@ class CoverageGridServer(Node):
         grid_x = int((x - self.origin_x) / self.resolution)
         grid_y = int((y - self.origin_y) / self.resolution)
 
-        brush_radius = 4
+        brush_radius = 2
         for i in range(-brush_radius, brush_radius + 1):
             for j in range(-brush_radius, brush_radius + 1):
                 check_x = grid_x + i

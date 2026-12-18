@@ -156,7 +156,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('num_robots', default_value='2', description='Number of robots (1-4)'),
-        DeclareLaunchArgument('use_composition', default_value='True', description='Use composed Nav2 container per robot'),
+        DeclareLaunchArgument('use_composition', default_value='False', description='Use composed Nav2 container per robot'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('autostart', default_value='true'),
         DeclareLaunchArgument('map', default_value=default_map_yaml, description='Full path to global map yaml'),
