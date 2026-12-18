@@ -2,6 +2,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, LogInfo, OpaqueFunction, TimerAction
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node, PushRosNamespace, SetParameter, SetRemap
@@ -59,6 +60,15 @@ def _make_robot_nav_actions(namespace, params_file, nav2_launch_dir, use_sim_tim
                 {'node_names': ['amcl']},
             ],
         ),
+        Node(
+            condition=IfCondition(use_composition),
+            package='rclcpp_components',
+            executable='component_container_isolated',
+            name='nav2_container',
+            output='screen',
+            parameters=[configured_params, {'autostart': autostart_bool}],
+            remappings=tf_remaps,
+        ),
     )
 
     nav_group = _scoped_group(
@@ -71,13 +81,14 @@ def _make_robot_nav_actions(namespace, params_file, nav2_launch_dir, use_sim_tim
                 'autostart': autostart,
                 'params_file': params_file,
                 'use_composition': use_composition,
+                'container_name': 'nav2_container',
             }.items(),
         ),
     )
 
     return [
         TimerAction(period=start_offset, actions=[loc_group]),
-        TimerAction(period=start_offset + 3.0, actions=[nav_group]),
+        TimerAction(period=start_offset + 2.5, actions=[nav_group]),
     ]
 
 
@@ -130,7 +141,7 @@ def _launch_setup(context, *args, **kwargs):
             _make_robot_nav_actions(
                 name, params_path, nav2_launch_dir, use_sim_time, autostart,
                 use_sim_time_bool, autostart_bool, use_composition,
-                start_offset=1.0 + idx * 7.0,
+                start_offset=1.0 + idx * 4.5,
             )
         )
 
@@ -143,7 +154,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('num_robots', default_value='2', description='Number of robots (1-4)'),
-        DeclareLaunchArgument('use_composition', default_value='False', description='Use composed Nav2 container per robot'),
+        DeclareLaunchArgument('use_composition', default_value='True', description='Use composed Nav2 container per robot'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('autostart', default_value='true'),
         DeclareLaunchArgument('map', default_value=default_map_yaml, description='Full path to global map yaml'),

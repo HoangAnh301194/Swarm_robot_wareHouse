@@ -135,18 +135,18 @@ controller_server:
 
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
-      required_movement_radius: 0.18
-      movement_time_allowance: 10.0
+      required_movement_radius: 0.15
+      movement_time_allowance: 12.0
 
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.18
+      xy_goal_tolerance: 0.20
       yaw_goal_tolerance: 3.14
 
     FollowPath:
       plugin: "dwb_core::DWBLocalPlanner"
-      debug_trajectory_details: True
+      debug_trajectory_details: False
       min_vel_x: 0.0
       min_vel_y: 0.0
       max_vel_x: 0.36
@@ -154,40 +154,36 @@ controller_server:
       max_vel_theta: 1.2
       min_speed_xy: 0.0
       max_speed_xy: 0.36
-      min_speed_theta: 0.20
+      min_speed_theta: 0.15
       acc_lim_x: 2.5
       acc_lim_y: 0.0
       acc_lim_theta: 3.2
       decel_lim_x: -2.5
       decel_lim_y: 0.0
       decel_lim_theta: -3.2
-      vx_samples: 20
-      vy_samples: 5
-      vtheta_samples: 20
-      sim_time: 1.1
+      vx_samples: 12
+      vy_samples: 1
+      vtheta_samples: 16
+      sim_time: 1.2
       linear_granularity: 0.05
       angular_granularity: 0.025
       transform_tolerance: 3.0
-      xy_goal_tolerance: 0.18
-      trans_stopped_velocity: 0.20
+      xy_goal_tolerance: 0.20
+      trans_stopped_velocity: 0.15
       short_circuit_trajectory_evaluation: True
       stateful: True
-      critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
-      BaseObstacle.scale: 0.02
-      PathAlign.scale: 20.0
-      PathAlign.forward_point_distance: 0.15
-      GoalAlign.scale: 0.0
-      GoalAlign.forward_point_distance: 0.15
+      critics: ["Oscillation", "BaseObstacle", "PathAlign", "PathDist", "GoalDist"]
+      BaseObstacle.scale: 1.5
+      PathAlign.scale: 28.0
+      PathAlign.forward_point_distance: 0.25
       PathDist.scale: 32.0
-      GoalDist.scale: 24.0
-      RotateToGoal.scale: 4.0
-      RotateToGoal.slowing_factor: 2.0
-      RotateToGoal.lookahead_time: -1.0
+      GoalDist.scale: 20.0
+      Oscillation.scale: 1.0
 
 local_costmap:
   local_costmap:
     ros__parameters:
-      update_frequency: 2.0
+      update_frequency: 3.0
       publish_frequency: 2.0
 
       # UNCHANGED
@@ -206,8 +202,8 @@ local_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.35
+        cost_scaling_factor: 3.5
+        inflation_radius: 0.42
 
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
@@ -270,8 +266,8 @@ global_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.35
+        cost_scaling_factor: 3.5
+        inflation_radius: 0.42
 
       always_send_full_costmap: True
 
@@ -293,13 +289,13 @@ map_saver:
 
 planner_server:
   ros__parameters:
-    expected_planner_frequency: 20.0
+    expected_planner_frequency: 1.0
     use_sim_time: True
     planner_plugins: ["GridBased"]
     GridBased:
       plugin: "nav2_navfn_planner/NavfnPlanner"
-      tolerance: 0.18
-      use_astar: false
+      tolerance: 0.25
+      use_astar: true
       allow_unknown: true
       transform_tolerance: 1.0
 

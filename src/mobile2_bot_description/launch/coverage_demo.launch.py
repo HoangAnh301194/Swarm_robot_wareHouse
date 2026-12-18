@@ -95,7 +95,7 @@ def _launch_setup(context, *args, **kwargs):
             ],
         ),
         TimerAction(
-            period=spawn_delay + 2.0,
+            period=spawn_delay + 4.0 + num_robots * 4.5,
             actions=[
                 Node(
                     condition=IfCondition(rviz),
@@ -105,7 +105,7 @@ def _launch_setup(context, *args, **kwargs):
                     output='screen',
                     arguments=['-d', default_rviz],
                     parameters=[{'use_sim_time': use_sim_time_bool}],
-                    additional_env={'QT_QPA_PLATFORM': 'xcb', 'LIBGL_ALWAYS_SOFTWARE': '0'},
+                    additional_env={'QT_QPA_PLATFORM': 'xcb', 'LIBGL_ALWAYS_SOFTWARE': '1'},
                 ),
             ],
         ),
@@ -118,7 +118,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('num_robots', default_value='2', description='Number of robots (1-4)'),
-        DeclareLaunchArgument('use_composition', default_value='False', description='Use composed Nav2 containers'),
+        DeclareLaunchArgument('use_composition', default_value='True', description='Use composed Nav2 containers'),
         DeclareLaunchArgument('use_sim_time', default_value='true', description='Use Gazebo simulation clock'),
         DeclareLaunchArgument('gui', default_value='true', description='Launch Gazebo client GUI'),
         DeclareLaunchArgument('rviz', default_value='true', description='Launch RViz2 visualization'),

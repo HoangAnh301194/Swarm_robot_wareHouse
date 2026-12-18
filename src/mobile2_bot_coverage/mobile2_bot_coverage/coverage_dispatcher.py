@@ -20,8 +20,8 @@ from nav_msgs.msg import OccupancyGrid
 
 DEFAULT_INITIAL_POSES = {
     'robot1': (0.0, 0.0),
-    'robot2': (1.5, 1.0),
-    'robot3': (4.5, 1.5),
+    'robot2': (4.8, 2.2),
+    'robot3': (1.5, 7.0),
     'robot4': (4.5, 7.0),
 }
 
@@ -122,12 +122,14 @@ class MultiRobotDispatcher(Node):
         self.handles = {}
         self.poses = {}
         self.headings = {}
+        self.sweep_dirs = {}
         self.init_pubs = {}
         for i, r in enumerate(self.robots):
             short_name = f'R{i + 1}'
             self.handles[r] = RobotNavHandle(self, short_name, r, self.sub_cb_group)
             self.poses[r] = None
             self.headings[r] = None
+            self.sweep_dirs[r] = 1 if i % 2 == 0 else -1
             self.init_pubs[r] = self.create_publisher(PoseWithCovarianceStamped, f'/{r}/initialpose', 10)
             self.create_subscription(
                 PoseWithCovarianceStamped,
@@ -194,7 +196,7 @@ class MultiRobotDispatcher(Node):
 
         threading.Thread(target=self._wait_for_nav2, daemon=True).start()
 
-        self.timer = self.create_timer(0.8, self.control_loop, callback_group=self.ctrl_cb_group)
+        self.timer = self.create_timer(0.4, self.control_loop, callback_group=self.ctrl_cb_group)
         self.get_logger().info(
             f'Swarm Dispatcher Started for robots={self.robots} (async ActionClient, use_sim_time=True).'
         )
@@ -327,7 +329,8 @@ class MultiRobotDispatcher(Node):
             self.floor_indices = [i for i, v in enumerate(self.static_map_data) if v == 0]
             self.map_info = msg.info
             w, h = msg.info.width, msg.info.height
-            buf = 5
+            # 3x robot footprint half-diagonal is ~0.31m; buf=7 (0.35m) keeps goals off walls.
+            buf = 7
             sdata = self.static_map_data
             mask = [False] * (w * h)
             for idx in self.floor_indices:
@@ -365,23 +368,76 @@ class MultiRobotDispatcher(Node):
             return gy * w + gx
         return None
 
-    def _is_far_from_other_goals(self, idx, other_indices, min_sep_m=1.4):
-        if not other_indices or self.map_info is None:
+    def _is_cell_clear_of_peers(self, idx, other_indices, other_poses, min_goal_sep_m=1.6, min_robot_sep_m=1.1):
+        if self.map_info is None:
             return True
         w = self.map_info.width
         res = self.map_info.resolution
+        ox_map = self.map_info.origin.position.x
+        oy_map = self.map_info.origin.position.y
         cx, cy = idx % w, idx // w
-        min_sq = min_sep_m ** 2
-        res_sq = res ** 2
-        for o_idx in other_indices:
-            if o_idx is None:
-                continue
-            ox, oy = o_idx % w, o_idx // w
-            if ((cx - ox) ** 2 + (cy - oy) ** 2) * res_sq < min_sq:
-                return False
+        wx = ox_map + (cx + 0.5) * res
+        wy = oy_map + (cy + 0.5) * res
+
+        if other_indices:
+            min_sq = min_goal_sep_m * min_goal_sep_m
+            res_sq = res * res
+            for o_idx in other_indices:
+                if o_idx is None:
+                    continue
+                ocx, ocy = o_idx % w, o_idx // w
+                if ((cx - ocx) ** 2 + (cy - ocy) ** 2) * res_sq < min_sq:
+                    return False
+
+        if other_poses:
+            min_r_sq = min_robot_sep_m * min_robot_sep_m
+            for px, py in other_poses:
+                if (wx - px) ** 2 + (wy - py) ** 2 < min_r_sq:
+                    return False
         return True
 
-    def get_nearest_unvisited_goal(self, robot_pose_xy, other_indices=None, heading_xy=None):
+    def _scan_lane_segment(
+        self, start_cx, lane_cy, direction, width, res, cov_data, safe_mask,
+        reserved, blacklisted, other_indices, other_poses, min_steps=6, max_steps=52
+    ):
+        """Walk along horizontal sweep row `lane_cy` in `direction` (+1/-1) for a straight uncovered segment."""
+        best_idx = None
+        gap = 0
+        row = lane_cy * width
+        for step in range(1, max_steps + 1):
+            nx = start_cx + direction * step
+            if nx < 0 or nx >= width:
+                break
+            n_idx = row + nx
+            if not safe_mask[n_idx]:
+                break
+            if not self._is_cell_clear_of_peers(n_idx, other_indices, other_poses):
+                break
+            if cov_data[n_idx] == 0 and n_idx not in reserved and n_idx not in blacklisted:
+                gap = 0
+                if step >= min_steps:
+                    best_idx = n_idx
+            else:
+                gap += 1
+                # Allow bridging small covered spots only before finding a far run; stop after 6 covered cells past target
+                if best_idx is not None and gap > 6:
+                    break
+                if best_idx is None and gap > 10:
+                    break
+        return best_idx
+
+    def _make_goal_pose(self, idx, from_xy=None):
+        pose = self.index_to_pose(idx)
+        if from_xy is not None:
+            dx = pose.pose.position.x - from_xy[0]
+            dy = pose.pose.position.y - from_xy[1]
+            if dx * dx + dy * dy > 1e-4:
+                yaw = math.atan2(dy, dx)
+                pose.pose.orientation.z = math.sin(0.5 * yaw)
+                pose.pose.orientation.w = math.cos(0.5 * yaw)
+        return pose
+
+    def get_nearest_unvisited_goal(self, robot_name, robot_pose_xy, other_indices=None, other_poses=None):
         with self.lock:
             if (
                 self.coverage_data is None
@@ -400,23 +456,42 @@ class MultiRobotDispatcher(Node):
             blacklisted = set(self.blacklisted)
 
         if robot_pose_xy is None:
-            return self.get_nearest_fallback(None, other_indices)
+            return self.get_nearest_fallback(None, other_indices, other_poses)
 
         start_idx = self.pose_to_index(robot_pose_xy[0], robot_pose_xy[1])
         if start_idx is None:
-            return self.get_nearest_fallback(robot_pose_xy, other_indices)
+            return self.get_nearest_fallback(robot_pose_xy, other_indices, other_poses)
 
         start_cx = start_idx % width
         start_cy = start_idx // width
-        min_dist_sq = (0.60 / res) ** 2
+        lane_step = 7  # 0.35m lane spacing for 0.45m brush
+        sweep_dir = self.sweep_dirs.get(robot_name, 1)
 
+        # Stage 1: If already near a sweep lane row, project straight along that lane
+        nearest_lane_cy = int(round(start_cy / lane_step)) * lane_step
+        if 0 <= nearest_lane_cy < height and abs(nearest_lane_cy - start_cy) <= 2:
+            lane_start_idx = nearest_lane_cy * width + start_cx
+            if safe_mask[lane_start_idx]:
+                for d in (sweep_dir, -sweep_dir):
+                    target_idx = self._scan_lane_segment(
+                        start_cx, nearest_lane_cy, d, width, res, cov_data, safe_mask,
+                        reserved, blacklisted, other_indices, other_poses, min_steps=5, max_steps=52
+                    )
+                    if target_idx is not None:
+                        self.sweep_dirs[robot_name] = d
+                        with self.lock:
+                            self.reserved_indices.add(target_idx)
+                        return self._make_goal_pose(target_idx, robot_pose_xy), target_idx
+
+        # Stage 2: BFS to nearest reachable uncovered sweep-lane entry (or close safe cell)
+        min_dist_sq = (0.35 / res) ** 2
         queue = deque([start_idx])
         visited_bfs = {start_idx}
         iterations = 0
-        max_iterations = 100000
+        max_iterations = 90000
         stop_iter = None
-        candidates = []
-        fallback_close_idx = None
+        lane_candidates = []
+        any_candidates = []
 
         while queue:
             curr_idx = queue.popleft()
@@ -438,22 +513,20 @@ class MultiRobotDispatcher(Node):
                 and curr_idx not in reserved
                 and curr_idx not in blacklisted
                 and safe_mask[curr_idx]
+                and dist_sq >= min_dist_sq
+                and self._is_cell_clear_of_peers(curr_idx, other_indices, other_poses)
             ):
-                if self._is_far_from_other_goals(curr_idx, other_indices):
-                    if dist_sq >= min_dist_sq:
-                        dist_cells = math.sqrt(dist_sq)
-                        dist_m = dist_cells * res
-                        heading_bonus = 0.0
-                        if heading_xy is not None and dist_cells > 1e-6:
-                            dot = (dx_c * heading_xy[0] + dy_c * heading_xy[1]) / dist_cells
-                            heading_bonus = 0.35 * dot
-                        candidates.append((dist_m - heading_bonus, curr_idx))
-                        if stop_iter is None:
-                            stop_iter = iterations + 350
-                        if len(candidates) >= 24:
-                            break
-                    elif fallback_close_idx is None:
-                        fallback_close_idx = curr_idx
+                dist_m = math.sqrt(dist_sq) * res
+                if (curr_cy % lane_step) == 0:
+                    # Prefer continuing nearby rows (small dy) and longer horizontal runs
+                    row_bias = 0.05 * abs(curr_cy - start_cy)
+                    lane_candidates.append((dist_m + row_bias, curr_idx))
+                    if stop_iter is None:
+                        stop_iter = iterations + 500
+                    if len(lane_candidates) >= 24:
+                        break
+                else:
+                    any_candidates.append((dist_m, curr_idx))
 
             for nx, ny in (
                 (curr_cx + 1, curr_cy),
@@ -467,20 +540,23 @@ class MultiRobotDispatcher(Node):
                         visited_bfs.add(n_idx)
                         queue.append(n_idx)
 
-        if candidates:
-            _, best_idx = min(candidates, key=lambda item: item[0])
+        chosen_idx = None
+        if lane_candidates:
+            _, chosen_idx = min(lane_candidates, key=lambda item: item[0])
+            # Flip sweep direction when moving to a different row so turns form clean U-bends
+            if abs((chosen_idx // width) - start_cy) > 2:
+                self.sweep_dirs[robot_name] = -sweep_dir
+        elif any_candidates:
+            _, chosen_idx = min(any_candidates, key=lambda item: item[0])
+
+        if chosen_idx is not None:
             with self.lock:
-                self.reserved_indices.add(best_idx)
-                return self.index_to_pose(best_idx), best_idx
+                self.reserved_indices.add(chosen_idx)
+            return self._make_goal_pose(chosen_idx, robot_pose_xy), chosen_idx
 
-        if fallback_close_idx is not None:
-            with self.lock:
-                self.reserved_indices.add(fallback_close_idx)
-                return self.index_to_pose(fallback_close_idx), fallback_close_idx
+        return self.get_nearest_fallback(robot_pose_xy, other_indices, other_poses)
 
-        return self.get_nearest_fallback(robot_pose_xy, other_indices)
-
-    def get_nearest_fallback(self, robot_pose_xy, other_indices=None):
+    def get_nearest_fallback(self, robot_pose_xy, other_indices=None, other_poses=None):
         with self.lock:
             if (
                 self.coverage_data is None
@@ -508,11 +584,13 @@ class MultiRobotDispatcher(Node):
                     and idx not in self.blacklisted
                     and safe_mask[idx]
                 ):
-                    if not self._is_far_from_other_goals(idx, other_indices, min_sep_m=0.70):
+                    if not self._is_cell_clear_of_peers(
+                        idx, other_indices, other_poses, min_goal_sep_m=0.80, min_robot_sep_m=0.65
+                    ):
                         continue
                     if rx is None:
                         self.reserved_indices.add(idx)
-                        return self.index_to_pose(idx), idx
+                        return self._make_goal_pose(idx, robot_pose_xy), idx
                     cx, cy = idx % width, idx // width
                     d = (cx - rx) ** 2 + (cy - ry) ** 2
                     if d < best_dist:
@@ -521,7 +599,7 @@ class MultiRobotDispatcher(Node):
 
             if best_idx is not None:
                 self.reserved_indices.add(best_idx)
-                return self.index_to_pose(best_idx), best_idx
+                return self._make_goal_pose(best_idx, robot_pose_xy), best_idx
         return None, None
 
     def is_safe_goal(self, idx, buffer_radius_cells=5):
@@ -615,16 +693,17 @@ class MultiRobotDispatcher(Node):
     def _process_robot(self, robot_name):
         handle = self.handles[robot_name]
         if handle.busy:
-            if time.time() - handle.goal_sent_wall > 25.0:
-                self.get_logger().warn(f'{handle.name} goal timed out (>25s), canceling and blacklisting patch.')
+            if time.time() - handle.goal_sent_wall > 20.0:
+                self.get_logger().warn(f'{handle.name} goal timed out (>20s), canceling and blacklisting patch.')
                 handle.cancel()
                 if handle.current_idx is not None:
                     self.release_reservation(handle.current_idx)
                     with self.lock:
-                        self._blacklist_patch(handle.current_idx, radius_cells=3)
+                        self._blacklist_patch(handle.current_idx, radius_cells=4)
                     handle.current_idx = None
+                self.sweep_dirs[robot_name] = -self.sweep_dirs.get(robot_name, 1)
                 handle.busy = False
-                handle.cooldown_until = time.time() + 1.5
+                handle.cooldown_until = time.time() + 1.0
             else:
                 return False
 
@@ -633,7 +712,8 @@ class MultiRobotDispatcher(Node):
             self.release_reservation(prev_idx)
             if handle.last_status in (GoalStatus.STATUS_ABORTED, GoalStatus.STATUS_CANCELED):
                 self.record_failure(prev_idx)
-                handle.cooldown_until = time.time() + 1.5
+                self.sweep_dirs[robot_name] = -self.sweep_dirs.get(robot_name, 1)
+                handle.cooldown_until = time.time() + 1.0
             elif handle.last_status == GoalStatus.STATUS_SUCCEEDED:
                 with self.lock:
                     uncovered = (
@@ -651,8 +731,11 @@ class MultiRobotDispatcher(Node):
         other_indices = [
             h.current_idx for r, h in self.handles.items() if r != robot_name and h.current_idx is not None
         ]
+        other_poses = [
+            self.poses[r] for r in self.robots if r != robot_name and self.poses.get(r) is not None
+        ]
         goal, idx = self.get_nearest_unvisited_goal(
-            self.poses[robot_name], other_indices, self.headings.get(robot_name)
+            robot_name, self.poses[robot_name], other_indices, other_poses
         )
         if goal is not None:
             self.get_logger().info(

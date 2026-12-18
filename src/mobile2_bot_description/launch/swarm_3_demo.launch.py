@@ -11,7 +11,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('num_robots', default_value='3', description='Number of swarm robots (default 3)'),
-        DeclareLaunchArgument('use_composition', default_value='False', description='Use composed Nav2 containers'),
+        DeclareLaunchArgument('use_composition', default_value='True', description='Use composed Nav2 containers'),
         DeclareLaunchArgument('gui', default_value='true', description='Launch Gazebo client GUI'),
         DeclareLaunchArgument('rviz', default_value='true', description='Launch RViz2 visualization'),
         DeclareLaunchArgument('visualize_lidar', default_value='false', description='Visualize LiDAR rays in Gazebo'),
