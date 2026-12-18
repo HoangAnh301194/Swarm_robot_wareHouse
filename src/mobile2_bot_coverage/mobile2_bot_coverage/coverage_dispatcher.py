@@ -1,4 +1,5 @@
 from collections import deque
+import json
 import math
 import threading
 import time
@@ -17,7 +18,7 @@ from lifecycle_msgs.msg import Transition
 from lifecycle_msgs.srv import ChangeState, GetState
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
-from std_msgs.msg import ColorRGBA
+from std_msgs.msg import ColorRGBA, String
 from std_srvs.srv import Empty
 import tf2_ros
 from visualization_msgs.msg import Marker, MarkerArray
@@ -139,11 +140,19 @@ class MultiRobotDispatcher(Node):
             reliability=ReliabilityPolicy.RELIABLE,
         )
 
+        self.map_qos = map_qos
         self.create_subscription(
             OccupancyGrid, '/coverage_grid', self.coverage_cb, map_qos, callback_group=self.sub_cb_group
         )
         self.create_subscription(
             OccupancyGrid, '/map', self.static_map_cb, map_qos, callback_group=self.sub_cb_group
+        )
+        self.create_subscription(
+            String,
+            '/swarm/add_robot',
+            self._add_robot_cb,
+            QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE),
+            callback_group=self.sub_cb_group,
         )
         self.dock_marker_pub = self.create_publisher(MarkerArray, '/charging_docks', map_qos)
         self.pass2_pub = self.create_publisher(OccupancyGrid, '/coverage_grid_pass2', map_qos)
@@ -222,6 +231,7 @@ class MultiRobotDispatcher(Node):
         self.last_dock_pub_wall = 0.0
 
         self.nav_initialized = False
+        self.robot_ready = {r: True for r in self.robots}
         self._lifecycle_clients = {}
         self._stack_node_clients = {}
         self._last_goal_idx = {}
@@ -405,6 +415,112 @@ class MultiRobotDispatcher(Node):
 
         self.nav_initialized = True
         self.get_logger().info('All robots Nav2, AMCL poses, and Coverage Grid Ready! Starting swarm coverage.')
+
+    def _add_robot_cb(self, msg):
+        try:
+            info = json.loads(msg.data)
+            r = str(info['name'])
+            sx = float(info['x'])
+            sy = float(info['y'])
+            syaw = float(info.get('yaw', 0.0))
+        except Exception as exc:
+            self.get_logger().warn(f'Invalid /swarm/add_robot payload: {exc}')
+            return
+
+        nav_nodes = (
+            'controller_server',
+            'smoother_server',
+            'planner_server',
+            'behavior_server',
+            'bt_navigator',
+            'waypoint_follower',
+            'velocity_smoother',
+        )
+        with self.lock:
+            if r in self.robots:
+                return
+            idx = len(self.robots)
+            short_name = f'R{idx + 1}'
+            self.handles[r] = RobotNavHandle(self, short_name, r, self.sub_cb_group)
+            self.poses[r] = None
+            self.headings[r] = None
+            self.sweep_dirs[r] = 1 if idx % 2 == 0 else -1
+            self.y_dirs[r] = 1 if idx % 2 == 0 else -1
+            self.v_sweep_dirs[r] = 1 if idx % 2 == 0 else -1
+            self.x_dirs[r] = 1
+            self.robot_phase[r] = 'PASS1_H'
+            self.queued_cleanup_goals[r] = None
+            self.queued_lane_handoff[r] = None
+            # Return target for dynamically spawned robots is their initial spawn pose
+            self.dock_stations[r] = (sx, sy, syaw, self.dock_half_size)
+            self.dock_retries[r] = 0
+            self.align_ok_count[r] = 0
+            self.align_start_wall[r] = 0.0
+            self.prev_pass2_poses[r] = None
+            self.cmd_vel_pubs[r] = self.create_publisher(Twist, f'/{r}/cmd_vel', 10)
+            self.init_pubs[r] = self.create_publisher(PoseWithCovarianceStamped, f'/{r}/initialpose', 10)
+            self._nomotion_clients[r] = self.create_client(
+                Empty, f'/{r}/request_nomotion_update', callback_group=self.sub_cb_group
+            )
+            self._last_tf_refresh[r] = 0.0
+            self.create_subscription(
+                PoseWithCovarianceStamped,
+                f'/{r}/amcl_pose',
+                lambda m, name=r: self._pose_cb(name, m),
+                self.map_qos,
+                callback_group=self.sub_cb_group,
+            )
+            self._stack_node_clients[f'/{r}/amcl'] = [(
+                f'/{r}/amcl',
+                self.create_client(GetState, f'/{r}/amcl/get_state', callback_group=self.sub_cb_group),
+                self.create_client(ChangeState, f'/{r}/amcl/change_state', callback_group=self.sub_cb_group),
+            )]
+            self._stack_node_clients[f'/{r}/bt_navigator'] = [
+                (
+                    f'/{r}/{n}',
+                    self.create_client(GetState, f'/{r}/{n}/get_state', callback_group=self.sub_cb_group),
+                    self.create_client(ChangeState, f'/{r}/{n}/change_state', callback_group=self.sub_cb_group),
+                )
+                for n in nav_nodes
+            ]
+            for srv in (f'/{r}/amcl/get_state', f'/{r}/bt_navigator/get_state'):
+                node_base = srv.rsplit('/', 1)[0]
+                self._lifecycle_clients[srv] = (
+                    self.create_client(GetState, srv, callback_group=self.sub_cb_group),
+                    self.create_client(ChangeState, f'{node_base}/change_state', callback_group=self.sub_cb_group),
+                )
+            if self.map_info is not None:
+                self.zone_bounds[r] = (0, self.map_info.height - 1)
+            self.robot_ready[r] = False
+            self.robots.append(r)
+
+        self._publish_dock_markers()
+        self.get_logger().info(
+            f'Registered dynamic robot {short_name} ({r}) at ({sx:.2f}, {sy:.2f}); waiting for its Nav2 stack...'
+        )
+        threading.Thread(target=self._wait_for_single_robot, args=(r, sx, sy), daemon=True).start()
+
+    def _wait_for_single_robot(self, r, sx, sy):
+        for srv in (f'/{r}/amcl/get_state', f'/{r}/bt_navigator/get_state'):
+            self._wait_for_lifecycle_active(srv)
+        self._recover_stack_direct(f'/{r}/bt_navigator')
+        while rclpy.ok():
+            if self.handles[r].client.wait_for_server(timeout_sec=1.0):
+                break
+        while rclpy.ok():
+            tf_ok = (
+                self.tf_buffer.can_transform('map', f'{r}base_link', Time())
+                and self._is_tf_fresh(r, min_margin_sec=0.25)
+            )
+            if self.poses.get(r) is not None and tf_ok:
+                break
+            if self.poses.get(r) is None:
+                self.publish_initial_pose(self.init_pubs[r], sx, sy)
+            else:
+                self._refresh_amcl_tf(r)
+            time.sleep(0.5)
+        self.robot_ready[r] = True
+        self.get_logger().info(f'{self.handles[r].name} ({r}) Nav2/AMCL ready -> joining live swarm!')
 
     def publish_initial_pose(self, publisher, x, y):
         msg = PoseWithCovarianceStamped()
@@ -1573,6 +1689,8 @@ class MultiRobotDispatcher(Node):
         handle.send_goal(pose, -1)
 
     def _process_robot(self, robot_name):
+        if not self.robot_ready.get(robot_name, True):
+            return False
         handle = self.handles[robot_name]
         phase = self.robot_phase.get(robot_name, 'PASS1_H')
 
@@ -1717,22 +1835,27 @@ class MultiRobotDispatcher(Node):
             self.last_dock_pub_wall = now_wall
             self._publish_dock_markers()
 
-        for r in self.robots:
-            if (now_wall - self._last_tf_refresh.get(r, 0.0) >= 1.5) and not self._is_tf_fresh(r, min_margin_sec=0.35):
+        with self.lock:
+            robots_snap = list(self.robots)
+        for r in robots_snap:
+            if self.robot_ready.get(r, True) and (now_wall - self._last_tf_refresh.get(r, 0.0) >= 1.5) and not self._is_tf_fresh(r, min_margin_sec=0.35):
                 self._last_tf_refresh[r] = now_wall
                 self._refresh_amcl_tf(r)
         if now_wall - self.last_log_wall >= 5.0:
             self.last_log_wall = now_wall
             covered, total, ratio, r_covered, r_total, r_ratio, p2_cov, p2_tot, p2_ratio = self.get_coverage_stats()
             if total > 0:
-                phases = ', '.join(f'{self.handles[r].name}={self.robot_phase[r]}' for r in self.robots)
+                phases = ', '.join(
+                    f'{self.handles[r].name}={"INIT" if not self.robot_ready.get(r, True) else self.robot_phase[r]}'
+                    for r in robots_snap
+                )
                 self.get_logger().info(
                     f'Coverage Progress: {ratio * 100.0:.2f}% ({covered}/{total} floor) | '
                     f'Reachable: {r_ratio * 100.0:.2f}% ({r_covered}/{r_total}) | '
                     f'Pass2(V): {p2_ratio * 100.0:.2f}% | {phases}'
                 )
 
-        docked_flags = [self._process_robot(r) for r in self.robots]
+        docked_flags = [self._process_robot(r) for r in robots_snap]
         if all(docked_flags):
             self._finish_mission('MISSION COMPLETE (Pass 1 H + Pass 2 V + Row/Col Cleanup + All Robots Docked)')
 

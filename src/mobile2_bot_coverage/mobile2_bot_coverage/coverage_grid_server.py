@@ -1,4 +1,6 @@
+import json
 import math
+import threading
 import time
 import rclpy
 from rclpy.node import Node
@@ -7,6 +9,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from rclpy.time import Time
 from nav_msgs.msg import OccupancyGrid, Path
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from std_msgs.msg import String
 import tf2_ros
 
 
@@ -29,12 +32,21 @@ class CoverageGridServer(Node):
             reliability=ReliabilityPolicy.RELIABLE,
         )
 
+        self.lock = threading.Lock()
+        self.map_qos = map_qos
         self.create_subscription(OccupancyGrid, '/map', self.map_callback, map_qos)
+        self.create_subscription(
+            String,
+            '/swarm/add_robot',
+            self._add_robot_cb,
+            QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE),
+        )
 
         self.poses = {r: None for r in self.robots}
         self.prev_poses = {r: None for r in self.robots}
+        self._amcl_subs = {}
         for r in self.robots:
-            self.create_subscription(
+            self._amcl_subs[r] = self.create_subscription(
                 PoseWithCovarianceStamped,
                 f'/{r}/amcl_pose',
                 lambda msg, name=r: self._pose_cb(name, msg),
@@ -88,6 +100,31 @@ class CoverageGridServer(Node):
                 f'Map Received! Size: {self.width}x{self.height}, free floor cells: {floor_count}'
             )
 
+    def _add_robot_cb(self, msg):
+        try:
+            info = json.loads(msg.data)
+            r = str(info['name'])
+        except Exception:
+            return
+        with self.lock:
+            if r in self.robots:
+                return
+            self.robots.append(r)
+            self.poses[r] = None
+            self.prev_poses[r] = None
+            self.traj_pubs[r] = self.create_publisher(Path, f'/{r}/trajectory', self.map_qos)
+            path_msg = Path()
+            path_msg.header.frame_id = 'map'
+            self.trajectories[r] = path_msg
+            self.last_traj_xy[r] = None
+            self._amcl_subs[r] = self.create_subscription(
+                PoseWithCovarianceStamped,
+                f'/{r}/amcl_pose',
+                lambda m, name=r: self._pose_cb(name, m),
+                self.map_qos,
+            )
+        self.get_logger().info(f'Added dynamic robot {r} to CoverageGridServer.')
+
     def _pose_cb(self, robot_name, msg):
         self.poses[robot_name] = (msg.pose.pose.position.x, msg.pose.pose.position.y)
 
@@ -105,13 +142,19 @@ class CoverageGridServer(Node):
 
     def trajectory_timer_callback(self):
         now = self.get_clock().now().to_msg()
-        for r in self.robots:
+        with self.lock:
+            robots_snap = list(self.robots)
+        for r in robots_snap:
             live = self._get_live_pose(r)
             if live is None:
                 continue
             x, y, z, qx, qy, qz, qw = live
-            last_xy = self.last_traj_xy[r]
-            path_msg = self.trajectories[r]
+            with self.lock:
+                last_xy = self.last_traj_xy.get(r)
+                path_msg = self.trajectories.get(r)
+                pub = self.traj_pubs.get(r)
+            if path_msg is None or pub is None:
+                continue
             if last_xy is None or math.hypot(x - last_xy[0], y - last_xy[1]) >= 0.05:
                 ps = PoseStamped()
                 ps.header.frame_id = 'map'
@@ -124,20 +167,25 @@ class CoverageGridServer(Node):
                 ps.pose.orientation.z = qz
                 ps.pose.orientation.w = qw
                 path_msg.poses.append(ps)
-                self.last_traj_xy[r] = (x, y)
+                with self.lock:
+                    self.last_traj_xy[r] = (x, y)
                 path_msg.header.stamp = now
-                self.traj_pubs[r].publish(path_msg)
+                pub.publish(path_msg)
 
     def timer_callback(self):
         if self.coverage_data is None:
             return
 
-        for r in self.robots:
+        with self.lock:
+            robots_snap = list(self.robots)
+        for r in robots_snap:
             live = self._get_live_pose(r)
             if live is not None:
                 pose = (live[0], live[1])
-                self.paint_segment(self.prev_poses[r], pose)
-                self.prev_poses[r] = pose
+                with self.lock:
+                    p0 = self.prev_poses.get(r)
+                    self.prev_poses[r] = pose
+                self.paint_segment(p0, pose)
 
         if self.grid_dirty and (time.time() - self.last_pub_wall >= 0.20):
             self.publish_grid()

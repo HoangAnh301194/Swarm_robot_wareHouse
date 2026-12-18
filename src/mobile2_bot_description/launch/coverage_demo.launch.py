@@ -93,6 +93,19 @@ def _launch_setup(context, *args, **kwargs):
                     output='screen',
                     parameters=[{'use_sim_time': use_sim_time_bool, 'robots': robot_names}],
                 ),
+                Node(
+                    package='mobile2_bot_coverage',
+                    executable='dynamic_robot_spawner',
+                    name='dynamic_robot_spawner',
+                    output='screen',
+                    parameters=[{
+                        'use_sim_time': use_sim_time_bool,
+                        'initial_num_robots': num_robots,
+                        'max_robots': 6,
+                        'visualize_lidar': ParameterValue(visualize_lidar, value_type=bool),
+                        'use_composition': ParameterValue(use_composition, value_type=bool),
+                    }],
+                ),
             ],
         ),
         TimerAction(
