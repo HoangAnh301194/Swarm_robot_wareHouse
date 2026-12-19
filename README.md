@@ -9,14 +9,14 @@ Dự án mô phỏng điều phối đội robot AMR quét dọn nhà xưởng t
 ## 1. Chuẩn bị môi trường (Terminal mới)
 
 ```bash
-export ROS_LOCALHOST_ONLY=1
+export ROS_DOMAIN_ID=94
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI="file:///home/hoang_anh/swarm_ws/install/mobile2_bot_description/share/mobile2_bot_description/config/cyclonedds_local.xml"
 source /opt/ros/humble/setup.bash
 source ~/swarm_ws/install/setup.bash
 ```
 
-*(Có thể thêm 3 dòng `ROS_LOCALHOST_ONLY` và `source` vào `~/.bashrc` để không phải gõ lại mỗi lần mở terminal.)*
+*(Có thể thêm `ROS_DOMAIN_ID=94` và 2 dòng `source` vào `~/.bashrc` để không phải gõ lại mỗi lần mở terminal.)*
 
 ---
 
